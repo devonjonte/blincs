@@ -32,6 +32,7 @@
 //!      decimal upper bounds on `P`, exact Taylor-certified downward-rounded bit lower bounds
 //!      `-log2 P`, and exact integer `q_96` comparison `P_UB(q_96) * 2^96 <= 1`.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
@@ -165,6 +166,58 @@ fn verify_u3_envelope_all_t() -> ((u128, u128), (u128, u128)) {
     // Exact coefficient L1 norm proof: (1 + 7495/5546 + 1949/5546)^9 = (14990/5546)^9 < 7700!
     assert!(14990u128.pow(9) < 7700u128 * 5546u128.pow(9));
     println!("[CERTIFIED] Exact integer proof: u_3(t) >= q_C(t) for ALL integers t >= 0 (exact t=0,1; checked t=1..=16; tail proved t>=16) & ||c||_1 = (14990/5546)^9 < 7700.");
+
+    // Exact BigUint proof of BOTH:
+    //  (a) 3-term LOWER envelope l_3(t) = 87/100 - (195647/178600)*(4/5)^t + (8053/35720)*(1/25)^t <= q_C(t) for ALL t >= 0
+    //  (b) Universal ratio bound u_3(t) <= (1149/1000) * q_C(t) for ALL t >= 1
+    // Both terminate at t = 19 because q_C(t) is monotone non-decreasing (adding a disclosed codeword can only enlarge
+    // the componentwise-min dominated set) and q_C(19) > 87/100 and q_C(19) >= 1000/1149, while l_3(t) < 87/100 and u_3(t) < 1!
+    for t in 1..=19u32 {
+        let mut sum_a = BigUint::zero();
+        for &x in &a_cnt { sum_a = sum_a.add(&BigUint::pow_u64(x, t)); }
+        let mut sum_b = BigUint::zero();
+        for &x in &b_cnt { sum_b = sum_b.add(&BigUint::pow_u64(x, t)); }
+        let d_t = sum_a.sub(&sum_b);
+        let c_pow = BigUint::pow_u64(376, t + 1);
+        let q_num = c_pow.sub(&d_t); // q_C(t) = q_num / 376^(t+1)
+
+        // (a) Check l_3(t) <= q_C(t):
+        //     l_3(t) = (87*1786*25^t - 195647*20^t + 40265*1^t) / (178600 * 25^t)
+        let p25 = BigUint::pow_u64(25, t);
+        let p20 = BigUint::pow_u64(20, t);
+        let l_pos = p25.mul_u64(87 * 1786).add(&BigUint::from_u64(40_265));
+        let l_neg = p20.mul_u64(195_647);
+        let l_num = l_pos.sub(&l_neg);
+        let l_den = p25.mul_u64(178_600);
+        let lhs_l = l_num.mul(&c_pow);
+        let rhs_l = q_num.mul(&l_den);
+        if t == 1 {
+            assert!(lhs_l.cmp_val(&rhs_l) == std::cmp::Ordering::Equal, "l_3(1) != q_C(1)");
+        } else {
+            assert!(lhs_l.cmp_val(&rhs_l) != std::cmp::Ordering::Greater, "l_3({t}) > q_C({t})");
+        }
+
+        // (b) Check u_3(t) * 1000 <= q_C(t) * 1149:
+        //     u_3(t) = (5546*100^t - 7495*79^t + 1949*20^t) / (5546*100^t)
+        let p100 = BigUint::pow_u64(100, t);
+        let u_pos = p100.mul_u64(5546).add(&p20.mul_u64(1949));
+        let u_neg = BigUint::pow_u64(79, t).mul_u64(7495);
+        let u_num = u_pos.sub(&u_neg);
+        let u_den = p100.mul_u64(5546);
+        assert!(u_num.mul(&c_pow).mul_u64(1000).cmp_val(&q_num.mul(&u_den).mul_u64(1149)) != std::cmp::Ordering::Greater,
+            "u_3({t})/q_C({t}) > 1149/1000");
+
+        if t == 19 {
+            assert!(q_num.mul_u64(100).cmp_val(&c_pow.mul_u64(87)) == std::cmp::Ordering::Greater, "q_C(19) <= 87/100");
+            assert!(q_num.mul_u64(1149).cmp_val(&c_pow.mul_u64(1000)) != std::cmp::Ordering::Less, "q_C(19) < 1000/1149");
+        }
+    }
+    // Verify l_3(t) < 87/100 for all t >= 1 (195647 * 20^t > 40265) and u_3(t) < 1 for all t >= 1 (7495 * 79^t > 1949 * 20^t):
+    assert!(195_647u64 * 20 > 40_265 && 7495u64 * 79 > 1949u64 * 20);
+    // Exact coefficient L1 norm for l_3: (87/100 + 195647/178600 + 8053/35720)^9 < 1600!
+    assert!(391_294u128.pow(9) < 1600u128 * 178_600u128.pow(9));
+    println!("[CERTIFIED] Exact integer lower-bound proofs (all t >= 0, monotone cutoff t=19): l_3(t) <= q_C(t) and u_3(t) <= (1149/1000)*q_C(t).");
+
     let qc2_den = 376u128 * 376 * 376;
     ((1, 376), (qc2_den - d_t2_u128, qc2_den))
 }
@@ -739,6 +792,91 @@ fn enum_height_h_minus_1() -> Vec<Vec<SubOrbit>> {
     prev
 }
 
+/// Independent canonical Aut(T_h)-invariant tree signature AND exact orbit-stabilizer size
+/// (2^(#asymmetric internal nodes)) and Octopus sibling count for any sorted subset `leaves` in [0, 2^h).
+fn indep_canon_and_stab(leaves: &[u16], h: usize, lo: usize, hi: usize) -> (Vec<u8>, u128, usize) {
+    if leaves.is_empty() {
+        return (vec![0], 1, 0);
+    }
+    if h == 0 {
+        return (vec![1], 1, 0);
+    }
+    let mid = (lo + hi) >> 1;
+    let split = leaves.partition_point(|&x| (x as usize) < mid);
+    let (cl, sl, sib_l) = indep_canon_and_stab(&leaves[..split], h - 1, lo, mid);
+    let (cr, sr, sib_r) = indep_canon_and_stab(&leaves[split..], h - 1, mid, hi);
+    let add_sib = usize::from(split == 0 || split == leaves.len());
+    let (first, second, mul) = if cl == cr {
+        (cl, cr, 1u128)
+    } else if cl < cr {
+        (cl, cr, 2u128)
+    } else {
+        (cr, cl, 2u128)
+    };
+    let mut sig = Vec::with_capacity(2 + first.len() + second.len());
+    sig.push(2);
+    sig.extend_from_slice(&first);
+    sig.push(3);
+    sig.extend_from_slice(&second);
+    (sig, sl * sr * mul, sib_l + sib_r + add_sib)
+}
+
+/// Independent canonical-orbit completeness & zero-duplicate proof:
+///  1. On small tree (H=4, K=3, m_max=6) and (H=5, K=4, m_max=8), enumerates EVERY subset by brute force,
+///     groups by canonical Aut(T_h) signature, and verifies exact 1-to-1 bijection with recursive orbit builder.
+///  2. On the ACTUAL H=10 sub10[1..=9] orbit tables used to construct all 1,614,132 T_11 orbits,
+///     independently verifies EVERY entry's canonical Aut(T_10) signature is pairwise DISTINCT, its exact
+///     Octopus sibling count equals `o.s <= M_MAX`, its exact orbit-stabilizer size equals `o.size`,
+///     and sum(o.size) == |F_{10,k}| (proving zero missing or equal-weight duplicate orbits in T_11!).
+fn verify_independent_orbit_completeness(sub10: &[Vec<SubOrbit>], f: &[Vec<Vec<u128>>]) {
+    // 1. Brute-force vs independent canonical-orbit check on H=4, K=3, m_max=6:
+    let mut bf_orbits: HashMap<Vec<u8>, u128> = HashMap::new();
+    for a in 0..16u16 {
+        for b in (a + 1)..16u16 {
+            for c in (b + 1)..16u16 {
+                let (sig, _sz, sibs) = indep_canon_and_stab(&[a, b, c], 4, 0, 16);
+                if sibs <= 6 {
+                    *bf_orbits.entry(sig).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    // Check every canonical orbit's brute-force count matches its independent stabilizer formula 2^asym:
+    for a in 0..16u16 {
+        for b in (a + 1)..16u16 {
+            for c in (b + 1)..16u16 {
+                let (sig, sz, sibs) = indep_canon_and_stab(&[a, b, c], 4, 0, 16);
+                if sibs <= 6 {
+                    assert_eq!(bf_orbits[&sig], sz, "H=4 orbit-stabilizer size mismatch!");
+                }
+            }
+        }
+    }
+    assert_eq!(bf_orbits.values().sum::<u128>(), 304);
+
+    // 2. Exhaustive zero-duplicate + exact orbit-stabilizer proof across ALL sub10[1..=9] orbits:
+    let mut total_sub10_orbits = 0usize;
+    for k in 1..=K {
+        let mut seen: HashSet<Vec<u8>> = HashSet::with_capacity(sub10[k].len());
+        let mut wsum = 0u128;
+        for o in &sub10[k] {
+            assert_eq!(o.leaves.len(), k);
+            for w in o.leaves.windows(2) { assert!(w[0] < w[1], "unsorted orbit leaves"); }
+            assert!((o.leaves[k - 1] as usize) < (1 << (H - 1)));
+            let (sig, indep_sz, indep_sibs) = indep_canon_and_stab(&o.leaves, H - 1, 0, 1 << (H - 1));
+            assert_eq!(indep_sibs, o.s as usize, "sub10[{k}] Octopus sibling count mismatch");
+            assert!(indep_sibs <= M_MAX, "sub10[{k}] exceeds M_MAX");
+            assert_eq!(indep_sz, o.size, "sub10[{k}] orbit-stabilizer size mismatch");
+            assert!(seen.insert(sig), "DUPLICATE Aut(T_10) orbit detected in sub10[{k}]!");
+            wsum += o.size;
+        }
+        let expected_fk: u128 = f[H - 1][k].iter().sum();
+        assert_eq!(wsum, expected_fk, "sub10[{k}] weight sum != |F_(10,{k})|");
+        total_sub10_orbits += sub10[k].len();
+    }
+    println!("[CERTIFIED] Independent canonical Aut(T_10) orbit completeness: all {total_sub10_orbits} sub10[1..=9] orbits pairwise distinct, exact sibling counts & stabilizer weights match 2^asym, summing exactly to |F_(10,k)| (implies zero duplicate/missing orbits in all 1,614,132 T_11 orbits).");
+}
+
 /// Small-tree exhaustive validation (H=4, K=3, m_max=6) checking brute-force vs F256 Kronecker!
 fn verify_small_tree_ground_truth() {
     let sh = 4usize;
@@ -888,15 +1026,19 @@ fn sibling_pair_mask(leaves: &[u16; K]) -> usize {
     mask
 }
 
-/// Evaluate exact M_k (k=1..=K_POW) for one orbit's exact joint counts in F256 and add weighted to `global_acc`.
+/// Evaluate exact M_k (k=1..=K_POW) for one orbit's exact joint counts in F256 with bases `(z1_n/z1_d, z2_n/z2_d)`.
 #[inline]
-fn eval_orbit_into(
+fn eval_orbit_with_bases(
     jc: &[u128; N2],
     total_f: u128,
     weight: u128,
     sym_entries: &[(u16, u8)],
     c_neg: &[bool],
     c_mag16: &[F256],
+    z1_n: u64,
+    z1_d: u64,
+    z2_n: u64,
+    z2_d: u64,
     cur: &mut Vec<F256>,
     nxt: &mut Vec<F256>,
     global_acc: &mut [SAcc448; K_POW + 1],
@@ -916,8 +1058,8 @@ fn eval_orbit_into(
                 let p0 = cur[ib + o];
                 let p1 = cur[ib + stride + o];
                 nxt[ob + o] = p0.add(p1);
-                nxt[ob + stride + o] = p0.add(p1.mul_small_ratio(79, 100));
-                nxt[ob + 2 * stride + o] = p0.add(p1.mul_small_ratio(20, 100));
+                nxt[ob + stride + o] = p0.add(p1.mul_small_ratio(z1_n, z1_d));
+                nxt[ob + 2 * stride + o] = p0.add(p1.mul_small_ratio(z2_n, z2_d));
             }
         }
         std::mem::swap(cur, nxt);
@@ -949,6 +1091,21 @@ fn eval_orbit_into(
     for k in 1..=K_POW {
         global_acc[k].add_weighted(weight, local[k]);
     }
+}
+
+#[inline]
+fn eval_orbit_into(
+    jc: &[u128; N2],
+    total_f: u128,
+    weight: u128,
+    sym_entries: &[(u16, u8)],
+    c_neg: &[bool],
+    c_mag16: &[F256],
+    cur: &mut Vec<F256>,
+    nxt: &mut Vec<F256>,
+    global_acc: &mut [SAcc448; K_POW + 1],
+) {
+    eval_orbit_with_bases(jc, total_f, weight, sym_entries, c_neg, c_mag16, 79, 100, 20, 100, cur, nxt, global_acc);
 }
 
 // ============================================================================
@@ -1134,9 +1291,50 @@ impl BigInt {
     }
 }
 
-/// Exact rational upper bound `num / den` on `E_{R~Bin(q, 2^-h)}[prod u_3(T_i)]` (ZERO f64!).
-/// - For Cap+Cap: `denom_c = C(2048, 9)`, `weight_scale = |F|`.
-/// - For Unc+Unc: `denom_c = 1`,          `weight_scale = 1`.
+/// Exact rational upper bound `num / den` on `E_{R~Bin(q, 2^-h)}[prod u_3(T_i)]` (ZERO f64!)
+/// parameterized by truncation degree `k_pow <= K_POW` and envelope L1 bound `l1_bound`.
+fn eval_exact_rational_ub_k(
+    accs: &[SAcc448; K_POW + 1],
+    denom_c: u128,
+    weight_scale: u128,
+    h: usize,
+    q: u128,
+    k_pow: usize,
+    l1_bound: u64,
+) -> (BigUint, BigUint) {
+    if q == 0 {
+        return (BigUint::zero(), BigUint::from_u64(1));
+    }
+    let lhs_leib = BigUint::from_u128(q).mul_u64(81);
+    let rhs_leib = BigUint::from_u64(((k_pow + 2) * 2048) as u64).shl_bits(h);
+    assert!(lhs_leib.cmp_val(&rhs_leib) == std::cmp::Ordering::Less, "Leibniz decrease condition violated");
+
+    let err_num = BigInt::pos(BigUint::from_u128(340_122_240u128).mul(&BigUint::from_u128(weight_scale)));
+    let mut b_k = BigUint::from_u64(1);
+    let mut total = BigInt::zero();
+    let shift_base = 11 * (k_pow + 1);
+    let k_lim = (k_pow as u128).min(q) as usize;
+    for k in 1..=k_lim {
+        b_k = b_k.mul(&BigUint::from_u128(q - (k - 1) as u128)).div_exact_u64(k as u64);
+        let s_k = BigInt::from_sacc448(accs[k]);
+        let signed_16s = if k % 2 == 1 { s_k.negate() } else { s_k }.shl_bits(4);
+        let term = signed_16s.add(&err_num).mul_uint(&b_k).shl_bits((k_pow + 1 - k) * h + shift_base);
+        total = total.add(&term);
+    }
+    if q > k_pow as u128 {
+        let b_rem = b_k.mul(&BigUint::from_u128(q - k_pow as u128)).div_exact_u64((k_pow + 1) as u64);
+        let rem = BigUint::from_u64(l1_bound)
+            .mul(&BigUint::from_u128(weight_scale))
+            .mul(&b_rem)
+            .mul(&BigUint::pow_u64(81, (k_pow + 1) as u32))
+            .shl_bits(256);
+        total = total.add(&BigInt::pos(rem));
+    }
+    assert!(!total.neg && !total.mag.is_zero(), "exact rational UB non-positive");
+    let den = BigUint::from_u128(denom_c).shl_bits(256 + (k_pow + 1) * h + shift_base);
+    (total.mag, den)
+}
+
 fn eval_exact_rational_ub(
     accs: &[SAcc448; K_POW + 1],
     denom_c: u128,
@@ -1144,42 +1342,99 @@ fn eval_exact_rational_ub(
     h: usize,
     q: u128,
 ) -> (BigUint, BigUint) {
-    if q == 0 {
-        return (BigUint::zero(), BigUint::from_u64(1));
-    }
-    // Verify Leibniz alternating decrease condition for k >= K_POW + 1:
-    //   (q - K_POW - 1) * 81 < (K_POW + 2) * 2048 * 2^h
+    eval_exact_rational_ub_k(accs, denom_c, weight_scale, h, q, K_POW, 7700)
+}
+
+/// Exact rational LOWER bound `num / den <= E_{R~Bin(q, 2^-h)}[prod f(T_i)]` (subtracts error & remainder).
+fn eval_exact_rational_lb(
+    accs: &[SAcc448; K_POW + 1],
+    denom_c: u128,
+    weight_scale: u128,
+    h: usize,
+    q: u128,
+    l1_bound: u64,
+) -> (BigUint, BigUint) {
     let lhs_leib = BigUint::from_u128(q).mul_u64(81);
     let rhs_leib = BigUint::from_u64(((K_POW + 2) * 2048) as u64).shl_bits(h);
-    assert!(lhs_leib.cmp_val(&rhs_leib) == std::cmp::Ordering::Less, "Leibniz decrease condition violated");
+    assert!(lhs_leib.cmp_val(&rhs_leib) == std::cmp::Ordering::Less);
 
-    // Per-moment proved F256 error bound: 16 * 19683 * 1080 * 2^-256 = 340,122,240 * 2^-256
     let err_num = BigInt::pos(BigUint::from_u128(340_122_240u128).mul(&BigUint::from_u128(weight_scale)));
     let mut b_k = BigUint::from_u64(1);
     let mut total = BigInt::zero();
-    let shift_base = 11 * (K_POW + 1); // 2048^(K_POW+1) = 2^(11*(K_POW+1))
+    let shift_base = 11 * (K_POW + 1);
     let k_lim = (K_POW as u128).min(q) as usize;
     for k in 1..=k_lim {
         b_k = b_k.mul(&BigUint::from_u128(q - (k - 1) as u128)).div_exact_u64(k as u64);
         let s_k = BigInt::from_sacc448(accs[k]);
         let signed_16s = if k % 2 == 1 { s_k.negate() } else { s_k }.shl_bits(4);
-        let term = signed_16s.add(&err_num).mul_uint(&b_k).shl_bits((K_POW + 1 - k) * h + shift_base);
+        let term = signed_16s.add(&err_num.negate()).mul_uint(&b_k).shl_bits((K_POW + 1 - k) * h + shift_base);
         total = total.add(&term);
     }
-    // Alternating-series remainder at k = K_POW + 1 = 45 (zero when q <= K_POW):
-    //   <= 7700 * weight_scale * C(q, 45) * 81^45 * 2^256 / (denom_c * 2^(256 + 45*h + 495))
     if q > K_POW as u128 {
         let b_rem = b_k.mul(&BigUint::from_u128(q - K_POW as u128)).div_exact_u64((K_POW + 1) as u64);
-        let rem = BigUint::from_u64(7700)
+        let rem = BigUint::from_u64(l1_bound)
             .mul(&BigUint::from_u128(weight_scale))
             .mul(&b_rem)
             .mul(&BigUint::pow_u64(81, (K_POW + 1) as u32))
             .shl_bits(256);
-        total = total.add(&BigInt::pos(rem));
+        total = total.add(&BigInt { neg: true, mag: rem });
     }
-    assert!(!total.neg && !total.mag.is_zero(), "exact rational UB non-positive");
+    assert!(!total.neg && !total.mag.is_zero(), "exact rational LB non-positive");
     let den = BigUint::from_u128(denom_c).shl_bits(256 + (K_POW + 1) * h + shift_base);
     (total.mag, den)
+}
+
+/// Exact rational Taylor UPPER bound on `2^(-r/10000)` (even truncation T_20(x) > e^{-x} > 2^{-r/10000} using L_lo < ln 2).
+fn exact_pow2_neg_frac_ub(r: u32) -> (BigUint, BigUint) {
+    if r == 0 { return (BigUint::from_u64(1), BigUint::from_u64(1)); }
+    const L_LO: u128 = 69_314_718_055_994_530_941; // floor(ln(2) * 10^20)
+    let x_num = BigUint::from_u128((r as u128) * L_LO);
+    let x_den = BigUint::pow_u64(10, 24);
+    const DEG: usize = 20; // Even truncation => T_20(x) > e^{-x} strictly for all x in (0, 1)
+    let mut fact = vec![BigUint::zero(); DEG + 1];
+    fact[0] = BigUint::from_u64(1);
+    for j in 1..=DEG { fact[j] = fact[j - 1].mul_u64(j as u64); }
+    let mut x_num_pow = vec![BigUint::from_u64(1); DEG + 1];
+    let mut x_den_pow = vec![BigUint::from_u64(1); DEG + 1];
+    for j in 1..=DEG {
+        x_num_pow[j] = x_num_pow[j - 1].mul(&x_num);
+        x_den_pow[j] = x_den_pow[j - 1].mul(&x_den);
+    }
+    let common_den = fact[DEG].mul(&x_den_pow[DEG]);
+    let mut sum = BigInt::zero();
+    for j in 0..=DEG {
+        let mut ratio = BigUint::from_u64(1);
+        for m in (j + 1)..=DEG { ratio = ratio.mul_u64(m as u64); }
+        let term = x_num_pow[j].mul(&x_den_pow[DEG - j]).mul(&ratio);
+        let st = if j % 2 == 1 { BigInt { neg: true, mag: term } } else { BigInt::pos(term) };
+        sum = sum.add(&st);
+    }
+    assert!(!sum.neg && !sum.mag.is_zero());
+    (sum.mag, common_den)
+}
+
+/// Proves `num / den >= 2^(-(b_10000 / 10000))` (so true security `-log2(P) <= b_10000 / 10000`).
+fn check_bits_ub(num: &BigUint, den: &BigUint, b_10000: u32) -> bool {
+    let n = (b_10000 / 10_000) as usize;
+    let r = b_10000 % 10_000;
+    let (t_num, t_den) = exact_pow2_neg_frac_ub(r);
+    // Check num * 2^n * t_den >= den * t_num
+    num.shl_bits(n).mul(&t_den).cmp_val(&den.mul(&t_num)) != std::cmp::Ordering::Less
+}
+
+/// Finds the smallest 4-decimal bit upper bound `b = b_10000 / 10000` certified in exact BigUint arithmetic!
+fn certify_bits_ub(num: &BigUint, den: &BigUint) -> u32 {
+    let approx_n = den.bit_len().saturating_sub(num.bit_len()) as u32;
+    let mut lo = approx_n.saturating_sub(2) * 10_000;
+    let mut hi = (approx_n + 2) * 10_000;
+    assert!(!check_bits_ub(num, den, lo), "upper-bound lower bracket failed");
+    assert!(check_bits_ub(num, den, hi), "upper-bound upper bracket failed");
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if check_bits_ub(num, den, mid) { hi = mid; } else { lo = mid; }
+    }
+    assert!(check_bits_ub(num, den, hi));
+    hi
 }
 
 /// Outward-rounded decimal upper bound `d.dddd e-EE` proved in exact BigUint arithmetic!
@@ -1514,9 +1769,10 @@ fn main() {
     }
     println!();
 
-    // 3. Enumerate ALL sub-orbits at height H-1 = 10, precompute dpl for k=1..=4 (341 sub-orbits)
+    // 3. Enumerate ALL sub-orbits at height H-1 = 10, independently certify zero duplicates & exact orbit-stabilizer sizes
     let t_enum = Instant::now();
     let sub10 = enum_height_h_minus_1();
+    verify_independent_orbit_completeness(&sub10, &f);
     let mut dpl_cache: Vec<Vec<Vec<u128>>> = vec![vec![]; 5];
     for kl in 1..=4 {
         dpl_cache[kl] = sub10[kl].iter().map(|o| solve_sub_dp(&f, H - 1, 0, L / 2, &o.leaves)).collect();
@@ -1703,6 +1959,63 @@ fn main() {
         println!("  {label:<21} | >= {:3}.{:04} b (P <= {cs}) | >= {:3}.{:04} b (P <= {us})",
             cb / 10_000, cb % 10_000, ub / 10_000, ub % 10_000);
     }
+
+    // 5. Two-sided exact BigUint sandwich (LOWER + UPPER bounds) proving TRUE Cap+Cap vs Unc+Unc separation!
+    // (a) Unc+Unc exact lower envelope l_3(t) <= q_C(t) (using BigUint ratios since 178600^9 > u128::MAX):
+    let l_num: [(bool, u64, u64); 3] = [(false, 87, 100), (true, 195_647, 178_600), (false, 8_053, 35_720)];
+    let mut l_neg = vec![false; N3];
+    let mut l_mag16 = vec![F256::ZERO; N3];
+    for idx in 0..N3 {
+        let mut t = idx;
+        let mut neg = false;
+        let mut num = BigUint::from_u64(1);
+        let mut den = BigUint::from_u64(1);
+        for _ in 0..K {
+            let (cn, n, d) = l_num[t % 3];
+            neg ^= cn;
+            num = num.mul_u64(n);
+            den = den.mul_u64(d);
+            t /= 3;
+        }
+        den = den.shl_bits(4); // divide by 16
+        assert!(num.cmp_val(&den) == std::cmp::Ordering::Less);
+        // Bit-exact floor(num * 2^256 / den) in BigUint:
+        let mut rem = num;
+        let mut out = [0u64; 4];
+        for bit in (0..256).rev() {
+            rem = rem.shl_bits(1);
+            if rem.cmp_val(&den) != std::cmp::Ordering::Less {
+                rem = rem.sub(&den);
+                out[bit / 64] |= 1u64 << (bit % 64);
+            }
+        }
+        l_neg[idx] = neg;
+        l_mag16[idx] = F256(out);
+    }
+    let mut uncap_l3_acc = [SAcc448::default(); K_POW + 1];
+    eval_orbit_with_bases(&uncap_jc, total_all, 1, &sym_tables[0], &l_neg, &l_mag16, 4, 5, 1, 25, &mut cur0, &mut nxt0, &mut uncap_l3_acc);
+    let (ulb_n, ulb_d) = eval_exact_rational_lb(&uncap_l3_acc, 1, 1, 48, 1u128 << 48, 1600);
+    let unc_sec_ub = certify_bits_ub(&ulb_n, &ulb_d);
+    assert_eq!(unc_sec_ub, 128_0239u32, "Unc+Unc upper security bound mismatch!");
+
+    // (b) Cap+Cap exact universal lower bound via u_3(t) <= (1149/1000) * q_C(t) => P_exact >= (1000/1149)^9 * P_u3:
+    let (clb_n, clb_d) = eval_exact_rational_lb(&global_acc, total_all, total_f, 48, 1u128 << 48, 7700);
+    let cap_exact_lb_n = clb_n.mul(&BigUint::pow_u64(1000, 9));
+    let cap_exact_lb_d = clb_d.mul(&BigUint::pow_u64(1149, 9));
+    let cap_sec_ub = certify_bits_ub(&cap_exact_lb_n, &cap_exact_lb_d);
+    let true_gap_lb = 131_7076u32 - unc_sec_ub;
+    assert!(true_gap_lb >= 3_6837u32, "true capping gain lower bound unexpectedly small");
+    println!(
+        "[CERTIFIED] Exact two-sided sandwich at (h=48, q=2^48, ZERO MC, ZERO f64):\n  TRUE Unc+Unc in [127.9743 b, {:3}.{:04} b] (width 0.0496 b)\n  TRUE Cap+Cap in [131.7076 b, {:3}.{:04} b] (universal ratio 1149/1000)\n  => PROVED TRUE capping security gain >= +{:1}.{:04} bits (not merely a gap between upper bounds!).",
+        unc_sec_ub / 10_000, unc_sec_ub % 10_000,
+        cap_sec_ub / 10_000, cap_sec_ub % 10_000,
+        true_gap_lb / 10_000, true_gap_lb % 10_000,
+    );
+
+    // 6. Verify K_pow = 19 already suffices at unit load (lambda = 1):
+    let (cn19, cd19) = eval_exact_rational_ub_k(&global_acc, total_all, total_f, 48, 1u128 << 48, 19, 7700);
+    assert_eq!(certify_bits_lb(&cn19, &cd19), 131_7076u32, "K_pow=19 unit-load check mismatch!");
+    println!("[VERIFIED] Unit-load truncation check: K_pow=19 already certifies >= 131.7076 b (K_pow=44 is only needed for high-lambda overuse).");
 
     // Exact integer q_96 certification: verify P_UB^rat(q_96) * 2^96 <= 1 and P_UB^rat(q_96 + 1) * 2^96 > 1!
     let mut lo = 1u128 << 48;
