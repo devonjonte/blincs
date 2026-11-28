@@ -32,6 +32,7 @@
 | [`reference/`](reference/) | Teaching-clarity Rust reference implementation (`#![forbid(unsafe_code)]`, strictly single-threaded `blake3-servil-core = "=0.11.0"`, `self_test()`, matching all 5 canonical `3,990 B` vectors byte-for-byte) |
 | [`formal/`](formal/) | Spec-exact declarative **Lean 4.36.0** formalization (`Blincs/{Params,Tweaks,Wots,Merkle,Scheme,Reduction}.lean`) — **37 theorems verified against a strict CI allowlist (`propext`, `Classical.choice`, `Quot.sound` only; zero `sorry`, zero `native_decide`)**, proving `encodeTweak_injective`, `tweak_fields_no_wrap`, full `WOTS+C` bijection, `sliceCount_eq_spernerIE`, `octopusClimbAux_sibs_consumed`, `decodeImprint_encodeImprint`, `signNormative_sound` (all 6 layer minimalities + `ctr_ft` minimality), `blincs_forgery_dichotomy` (with explicit `exactOctopusSibs <= 45` & chained `FEW_CODE`), and `rng_failure_hedged_fallback` |
 | [`test_vectors/`](test_vectors/) | Canonical `3,990`-byte reference imprint + 4 boundary vectors (with SHA-256 & BLAKE3 digests), independently cross-verified in pure Python & TypeScript |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Servil Software Factory Manual Ch. 1–2 practices, Causal Testing (`tools/causal_check.py`), and required checks |
 | [`docs/history/manifesto.md`](docs/history/manifesto.md) | Original strategy note that launched the BLINCS project |
 
 ---

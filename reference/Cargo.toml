@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0"
-description = "Teaching-clarity Rust reference implementation of BLINCS-128-7x5 on blake3-servil-core"
+description = "Teaching-clarity Rust reference implementation of BLINCS-48-X on blake3-servil-core"
 repository = "https://github.com/jasonhadler25/blincs"
 publish = false
 
