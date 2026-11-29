@@ -2,7 +2,7 @@
 //! for `BLINCS-48-X` `U-PORS` (`H=11, K=9, m_max=45, C=L_42(3, 24)`).
 //!
 //! Compile & run (zero external dependencies):
-//!   `rustc --edition 2024 -O tools/upors_cert.rs -o /tmp/upors_cert`
+//!   `rustc --edition 2024 -O -C overflow-checks=yes tools/upors_cert.rs -o /tmp/upors_cert`
 //!   `/tmp/upors_cert --fast`   (< 1s CI check: integer u_3, small-tree BF, trinomial r=2,
 //!                               root-merge/symmetry checks, exact BigInt rational certification
 //!                               of archived all-orbits S_1..S_44 sums)
@@ -251,9 +251,10 @@ impl F256 {
         Self(out)
     }
 
-    /// Fast 32-bit chunk floor(num * 2^256 / den) for den < 2^96 (|F| < 2^68, C(2048,9) < 2^81).
+    /// Fast 32-bit chunk floor(num * 2^256 / den) for 0 <= num < den < 2^96 (|F| < 2^68, C(2048,9) < 2^81).
     #[inline(always)]
     fn from_ratio_fast_u128(num: u128, den: u128) -> Self {
+        assert!(num < den && den < (1u128 << 96), "from_ratio_fast_u128 precondition violated");
         let mut rem = num;
         let mut ch = [0u64; 8];
         for c in 0..8 {
@@ -1738,27 +1739,82 @@ fn main() {
     let sym_tables = build_sym_tables();
 
     if dump_sample {
-        // Dump 3 diverse complete T_11 orbits (0, 1, and 4 sibling pairs) for independent
-        // multiprecision verification (tools/verify_orbit_sample.py) with sibling-pair dedup active!
-        let samples: [[u16; K]; 3] = [
-            [0, 2, 4, 6, 8, 10, 12, 14, 16],           // 0 sibling pairs, sibs=19
-            [0, 1, 4, 12, 20, 64, 128, 1024, 1026],    // 1 sibling pair, sibs=35
-            [0, 1, 2, 3, 64, 65, 1024, 1025, 1536],    // 4 sibling pairs, sibs=26
+        fn exact_octopus_sibs(h: usize, leaves: &[u16]) -> usize {
+            let mut cur: Vec<u16> = leaves.to_vec();
+            cur.sort_unstable();
+            cur.dedup();
+            assert_eq!(cur.len(), leaves.len(), "duplicate leaves in exact_octopus_sibs");
+            let mut sibs = 0usize;
+            for _ in 0..h {
+                let mut nxt = Vec::with_capacity(cur.len());
+                let mut i = 0;
+                while i < cur.len() {
+                    if i + 1 < cur.len() && (cur[i] ^ 1) == cur[i + 1] {
+                        nxt.push(cur[i] >> 1);
+                        i += 2;
+                    } else {
+                        sibs += 1;
+                        nxt.push(cur[i] >> 1);
+                        i += 1;
+                    }
+                }
+                cur = nxt;
+            }
+            sibs
+        }
+        // Dump 4 accepted complete T_11 orbits (0, 1, 4 sibling pairs + exact m=45 boundary)
+        // plus 1 exact m=46 rejected boundary check for independent multiprecision verification
+        // (tools/verify_orbit_sample.py). Every accepted orbit verifies BOTH `solve_sub_dp` AND
+        // the production fast prefix-sum root merge (`merge_root_single` / `merge_root_prefix`)
+        // bit-for-bit, and emits early AND late moments (m1, m2, m3, m4, m10, m20, m44).
+        let samples: [([u16; K], usize); 4] = [
+            ([1024, 1026, 1028, 1030, 1032, 1034, 1036, 1038, 1040], 18), // 0 sibling pairs, single-half (merge_root_single), sibs=18
+            ([0, 1, 4, 12, 20, 64, 128, 1024, 1026], 36),                 // 1 sibling pair, split (merge_root_prefix), sibs=36
+            ([0, 1, 2, 3, 64, 65, 1024, 1025, 1536], 29),                 // 4 sibling pairs, split (merge_root_prefix), sibs=29
+            ([0, 1, 16, 64, 128, 512, 1024, 1088, 1089], 45),             // 2 sibling pairs, exact m=45 cap boundary (accepted), sibs=45
         ];
+        let rejected_boundary: [u16; K] = [0, 2, 16, 64, 128, 512, 1024, 1088, 1089]; // exact m=46 boundary (rejected)
+        let rej_sibs = exact_octopus_sibs(H, &rejected_boundary);
+        assert_eq!(rej_sibs, 46);
+        assert!(rej_sibs > M_MAX);
+        println!("REJECTED leaves={rejected_boundary:?} sibs={rej_sibs}");
+
         let mut cur_s = vec![F256::ZERO; N3];
         let mut nxt_s = vec![F256::ZERO; N3];
-        for leaves in samples {
+        for (leaves, expected_sibs) in samples {
+            let sibs = exact_octopus_sibs(H, &leaves);
+            assert_eq!(sibs, expected_sibs, "sample sibling count mismatch");
+            assert!(sibs <= M_MAX, "accepted sample exceeded M_MAX");
+
+            // (a) Full height-11 recursive DP:
             let root = solve_sub_dp(&f, H, 0, L, &leaves);
-            let mut jc = [0u128; N2];
+            let mut jc_full = [0u128; N2];
             for m in 0..N2 {
                 let base = m * STRIDE + K * (M_MAX + 1);
-                jc[m] = root[base..=base + M_MAX].iter().sum();
+                jc_full[m] = root[base..=base + M_MAX].iter().sum();
             }
+            // (b) Production fast root merge (`merge_root_single` or `merge_root_prefix`):
+            let left_leaves: Vec<u16> = leaves.iter().copied().filter(|&x| x < (L / 2) as u16).collect();
+            let right_leaves: Vec<u16> = leaves.iter().copied().filter(|&x| x >= (L / 2) as u16).map(|x| x - (L / 2) as u16).collect();
+            let jc_fast = if left_leaves.is_empty() {
+                let dpr = solve_sub_dp(&f, H - 1, 0, L / 2, &right_leaves);
+                let pref_r = make_prefix_r(&dpr);
+                merge_root_single(&f[H - 1], &pref_r, 1 << K)
+            } else {
+                let kl = left_leaves.len();
+                let kr = right_leaves.len();
+                let dpl = solve_sub_dp(&f, H - 1, 0, L / 2, &left_leaves);
+                let dpr = solve_sub_dp(&f, H - 1, 0, L / 2, &right_leaves);
+                let pref_r = make_prefix_r(&dpr);
+                merge_root_prefix(&dpl, 1 << kl, kl, &pref_r, 1 << kr)
+            };
+            assert_eq!(jc_fast, jc_full, "production fast root merge diverged from full height-11 DP!");
+
             let pmask = sibling_pair_mask(&leaves);
             let mut acc = [SAcc448::default(); K_POW + 1];
-            eval_orbit_into(&jc, total_f, 1, &sym_tables[pmask], &c_neg, &c_mag16, &mut cur_s, &mut nxt_s, &mut acc);
-            print!("ORBIT leaves={leaves:?} pmask={pmask}");
-            for k in 1..=4 {
+            eval_orbit_into(&jc_fast, total_f, 1, &sym_tables[pmask], &c_neg, &c_mag16, &mut cur_s, &mut nxt_s, &mut acc);
+            print!("ORBIT leaves={leaves:?} sibs={sibs} pmask={pmask}");
+            for k in [1usize, 2, 3, 4, 10, 20, 44] {
                 let bi = BigInt::from_sacc448(acc[k]);
                 let sign = if bi.neg { "-" } else { "+" };
                 let mut hex = String::new();
@@ -1769,7 +1825,7 @@ fn main() {
                 print!(" m{k}={sign}0x{hex}");
             }
             println!();
-            let jc_str: Vec<String> = jc.iter().map(|x| x.to_string()).collect();
+            let jc_str: Vec<String> = jc_fast.iter().map(|x| x.to_string()).collect();
             println!("JC {}", jc_str.join(","));
         }
         return;
@@ -2009,17 +2065,22 @@ fn main() {
     let mod_bu = BigUint::from_u128(UPORS_CODE_MOD);
     assert!(neg_16_s1.mag.sub(&r1_err).mul(&mod_bu).cmp_val(&pow2_256) != std::cmp::Ordering::Greater, "capped r=1 lower bracket failed");
     assert!(neg_16_s1.mag.add(&r1_err).mul(&mod_bu).cmp_val(&pow2_256) != std::cmp::Ordering::Less, "capped r=1 upper bracket failed");
-    // Exact rational r=1 identity for raw probability P_raw(1) = alpha / (C(2048,9) * 376^9):
+    // Exact rational r=1 identity for distinct+code-valid E(1) = 1 / (C(2048,9) * 376^9)
+    // AND direct byte-layout raw identity P_raw(1) = (9! * g) / 2^203 where g = floor(2^104 / 376^9) = 135_029_588:
+    const G_QUOT: u64 = 135_029_588;
+    assert_eq!(G_QUOT as u128, (1u128 << 104) / UPORS_CODE_MOD);
     let exact_r1_num = BigUint::from_u64(1);
     let exact_r1_den = BigUint::from_u128(total_all).mul(&mod_bu);
     let (cap_r1_lb_n, cap_r1_lb_d) = eval_exact_rational_lb(&global_acc, total_all, total_f, 0, 1, 7700);
     let (cap_r1_ub_n, cap_r1_ub_d) = eval_exact_rational_ub(&global_acc, total_all, total_f, 0, 1);
     assert!(cap_r1_lb_n.mul(&exact_r1_den).cmp_val(&exact_r1_num.mul(&cap_r1_lb_d)) != std::cmp::Ordering::Greater);
     assert!(cap_r1_ub_n.mul(&exact_r1_den).cmp_val(&exact_r1_num.mul(&cap_r1_ub_d)) != std::cmp::Ordering::Less);
-    let raw_r1_exact_n = alpha_num.clone();
-    let raw_r1_exact_d = alpha_den.mul(&exact_r1_den);
-    assert!(cap_r1_lb_n.mul(&alpha_num).mul(&raw_r1_exact_d).cmp_val(&raw_r1_exact_n.mul(&cap_r1_lb_d.mul(&alpha_den))) != std::cmp::Ordering::Greater);
-    assert!(cap_r1_ub_n.mul(&alpha_num).mul(&raw_r1_exact_d).cmp_val(&raw_r1_exact_n.mul(&cap_r1_ub_d.mul(&alpha_den))) != std::cmp::Ordering::Less);
+    // Independent direct raw-bitstring count P_raw(1) = (9! * g) / 2^203 (does NOT cancel alpha!):
+    let raw_r1_direct_n = BigUint::from_u64(FACT_9).mul_u64(G_QUOT);
+    let raw_r1_direct_d = BigUint::from_u64(1).shl_bits(203);
+    assert!(raw_r1_direct_n.mul(&exact_r1_den).cmp_val(&alpha_num) == std::cmp::Ordering::Equal, "alpha * E(1) != direct (9!*g)/2^203");
+    assert!(cap_r1_lb_n.mul(&alpha_num).mul(&raw_r1_direct_d).cmp_val(&raw_r1_direct_n.mul(&cap_r1_lb_d.mul(&alpha_den))) != std::cmp::Ordering::Greater);
+    assert!(cap_r1_ub_n.mul(&alpha_num).mul(&raw_r1_direct_d).cmp_val(&raw_r1_direct_n.mul(&cap_r1_ub_d.mul(&alpha_den))) != std::cmp::Ordering::Less);
 
     let mut m_cap = [0.0f64; K_POW + 1];
     for k in 1..=K_POW { m_cap[k] = global_acc[k].to_f64_scaled(total_f); }

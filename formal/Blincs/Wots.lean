@@ -181,7 +181,7 @@ theorem chain_forgery_extract {H : Type} (step : Nat → H → H) (x₀ y : H) {
 
 -- ---------------------------------------------------------------------------
 -- 3. General Constant-Sum Slice Enumeration & Bijective Unranking
---    (Instantiated for U-PORS `L_42(3, 24)` AND `WOTS+C` slice cardinality `L_679(21, 60)`.)
+--    (Instantiated for U-PORS `L_42(3, 24)` AND `WOTS+C` slice cardinality `L_823(21, 64)`.)
 -- ---------------------------------------------------------------------------
 
 /-- Pure recursive specification of slice cardinality `N(w, k, s)`. -/
@@ -881,16 +881,58 @@ theorem unrankVec_antichain (w k s r₁ r₂ : Nat)
   exact constantSum_antichain hsum hvec_ne
 
 -- ---------------------------------------------------------------------------
--- 4. Concrete BLINCS-48-X Instantiations: `U-PORS` (`L_42(3, 24)`) & `WOTS+C` (`L_679(21, 60)`)
+-- 4. Concrete BLINCS-48-X Instantiations: `U-PORS` (`L_42(3, 24)`) & `WOTS+C` (`L_823(21, 64)`)
 -- ---------------------------------------------------------------------------
 
 /-- Exact `U-PORS` slice cardinality `|L_42(3, 24)| = 376` (`SPEC.md §10.1`). -/
 theorem upors_slice_count : sliceCount UPORS_W UPORS_N UPORS_SUM = UPORS_C := by
   decide
 
+/-- Normative 24-row scan implementation of `hex_unrank` from `SPEC.md §10.1`. -/
+def specHexUnrankLoop : (remRows a remIdx : Nat) → Nat × Nat × Nat
+  | 0, _, _ => (0, 0, 0)
+  | remRows + 1, a, remIdx =>
+    let rem := UPORS_SUM - a
+    let bLo := if rem > UPORS_STEPS then rem - UPORS_STEPS else 0
+    let bHi := min UPORS_STEPS rem
+    if bHi < bLo then
+      specHexUnrankLoop remRows (a + 1) remIdx
+    else
+      let rowLen := bHi - bLo + 1
+      if remIdx < rowLen then
+        let b := bLo + remIdx
+        (a, b, rem - b)
+      else
+        specHexUnrankLoop remRows (a + 1) (remIdx - rowLen)
+
+def specHexUnrank (idx : Fin UPORS_C) (c : Fin UPORS_N) : Nat :=
+  let (a, b, d) := specHexUnrankLoop UPORS_W 0 idx.val
+  match c.val with
+  | 0 => a
+  | 1 => b
+  | _ => d
+
 /-- `U-PORS` codeword digit `c : Fin 3` for index `idx : Fin 376` (`SPEC.md §10.1`). -/
 def uporsDigit (idx : Fin UPORS_C) (c : Fin UPORS_N) : Nat :=
   unrankVec UPORS_W UPORS_N UPORS_SUM idx.val c
+
+private theorem uporsDigit_eq_specHexUnrank_grid :
+    ∀ (q : Fin 16) (r : Fin 24) (c : Fin UPORS_N) (h : q.val * 24 + r.val < UPORS_C),
+      uporsDigit ⟨q.val * 24 + r.val, h⟩ c = specHexUnrank ⟨q.val * 24 + r.val, h⟩ c := by
+  decide
+
+/-- **Spec Equivalence Theorem (`SPEC.md §10.1`):** Lean's general recursive `uporsDigit`
+    equals the normative 24-row zero-table `hex_unrank` scan on all `376 × 3` inputs. -/
+theorem uporsDigit_eq_specHexUnrank :
+    ∀ (idx : Fin UPORS_C) (c : Fin UPORS_N), uporsDigit idx c = specHexUnrank idx c := by
+  intro idx c
+  have hq : idx.val / 24 < 16 := by have := idx.isLt; unfold UPORS_C at this; omega
+  have hr : idx.val % 24 < 24 := Nat.mod_lt _ (by decide)
+  have heq : (idx.val / 24) * 24 + idx.val % 24 = idx.val := by omega
+  have hlt : (idx.val / 24) * 24 + idx.val % 24 < UPORS_C := by rw [heq]; exact idx.isLt
+  have h := uporsDigit_eq_specHexUnrank_grid ⟨idx.val / 24, hq⟩ ⟨idx.val % 24, hr⟩ c hlt
+  have hfin : (⟨(idx.val / 24) * 24 + idx.val % 24, hlt⟩ : Fin UPORS_C) = idx := Fin.ext heq
+  rwa [hfin] at h
 
 theorem uporsDigit_le_23 (idx : Fin UPORS_C) (c : Fin UPORS_N) :
     uporsDigit idx c ≤ UPORS_STEPS := by
@@ -911,11 +953,11 @@ theorem uporsCode_antichain {i j : Fin UPORS_C} (hne : i ≠ j) :
     (by rw [upors_slice_count]; exact j.isLt)
     (fun h => hne (Fin.ext h))
 
-/-- Auxiliary constant-sum unranked digit `c : Fin 21` for `L_679(21, 60)` (note `BLINCS-48-X` itself uses direct packed `wotsCDigit` in `Scheme.lean`). -/
+/-- Auxiliary constant-sum unranked digit `c : Fin 21` for `L_823(21, 64)` (note `BLINCS-48-X` itself uses direct packed `wotsCDigit` in `Scheme.lean`). -/
 def wotsDigit (rank : Nat) (c : Fin WOTS_N) : Nat :=
   unrankVec WOTS_W WOTS_N WOTS_SUM rank c
 
-/-- **Constant-Sum Unranker Dominance Theorem:** any two distinct valid ranks `r₁ ≠ r₂ < sliceCount 60 21 679`
+/-- **Constant-Sum Unranker Dominance Theorem:** any two distinct valid ranks `r₁ ≠ r₂ < sliceCount 64 21 823`
     have an explicit chain `c : Fin 21` with `wotsDigit r₁ c < wotsDigit r₂ c`. -/
 theorem wots_dominance {r₁ r₂ : Nat}
     (hr₁ : r₁ < sliceCount WOTS_W WOTS_N WOTS_SUM)

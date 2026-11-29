@@ -124,10 +124,11 @@ inductive ForgeryWitness (H : HashOracle) (seed : Bytes 32)
       (hne : forgedSeedDigest H (deriveKeys H seed) ctx M σ ≠ querySeedDigest H (deriveKeys H seed) q ∨
              σ.ctrFt ≠ q.ctrFt)
       (hcol : forgedSelectDigest H (deriveKeys H seed) ctx M σ = querySelectDigest H (deriveKeys H seed) q)
-  /-- (4) Target-bound hypertree `NODE` 2nd-preimage against the EXACT honest child pair at `(ℓ, tree, level, p)`. -/
+  /-- (4) Target-bound hypertree `NODE` 2nd-preimage against the EXACT honest child pair at physically bounded `(ℓ, tree, level, p)`. -/
   | hypertreeNodeSecondPreimage
       (ℓ : Fin LAYERS) (tree : Nat) (hTree : tree < 2 ^ 48) (level p : Nat)
       (hLvl : 1 ≤ level ∧ level ≤ layerHeightNat ℓ.val)
+      (hp : p < 2 ^ (layerHeightNat ℓ.val - level))
       (L₁ R₁ : Bytes 16)
       (hne : L₁ ≠ treeNodeAt (treeCombine H (deriveKeys H seed).k_pub (UInt8.ofNat ℓ.val) tree hTree)
                     (treeLeafFn H (deriveKeys H seed).k_sec (deriveKeys H seed).k_pub (UInt8.ofNat ℓ.val) tree hTree WOTS_N WOTS_STEPS)
@@ -200,10 +201,11 @@ inductive ForgeryWitness (H : HashOracle) (seed : Bytes 32)
                 (chainStart H (deriveKeys H seed).k_sec (UInt8.ofNat ℓ.val)
                   (layerTree leafAddr ℓ.val) (layerTree_lt_48 leafAddr ℓ.val hAddr)
                   (UInt16.ofNat (layerLeaf leafAddr ℓ.val)) WOTS_N c.val))
-  /-- (9) Target-bound U-PORS Octopus `NODE` 2nd-preimage against the EXACT honest child pair. -/
+  /-- (9) Target-bound U-PORS Octopus `NODE` 2nd-preimage against the EXACT honest child pair at physically bounded `(level, p)`. -/
   | uporsNodeSecondPreimage
       (leafAddr : Nat) (hAddr : leafAddr < 2 ^ 48)
       (level p : Nat) (hLvl : 1 ≤ level ∧ level ≤ UPORS_HEIGHT)
+      (hp : p < 2 ^ (UPORS_HEIGHT - level))
       (L₁ R₁ : Bytes 16)
       (hne : L₁ ≠ treeNodeAt (treeCombine H (deriveKeys H seed).k_pub uporsLayerByte leafAddr hAddr)
                     (uporsLeafFn H (deriveKeys H seed).k_sec (deriveKeys H seed).k_pub leafAddr hAddr)
@@ -240,7 +242,8 @@ inductive ForgeryWitness (H : HashOracle) (seed : Bytes 32)
                 (chainIter (chainStepFn H (deriveKeys H seed).k_pub uporsLayerByte leafAddr hAddr leaf c.val)
                   0 s (chainStart H (deriveKeys H seed).k_sec uporsLayerByte leafAddr hAddr leaf UPORS_N c.val)))
   /-- (12) Provenance-bound unrevealed U-PORS chain preimage: tied to the EXACT parsed `(leafAddr, leaves, codes)`
-           of `(ctx, M, σ)`, never covered at depth `≤ d` in `Q`, yet `σ.uporsChains j c` equals `x_d`. -/
+           of `(ctx, M, σ)`, strictly below endpoint (`uporsDigit (codes j) c < 23`), never covered at depth `≤ d` in `Q`,
+           yet `σ.uporsChains j c` equals `x_d`. -/
   | uporsUnrevealedChainPreimage
       (leaves : List Nat) (hLen : leaves.length = UPORS_K) (hNodup : leaves.Nodup)
       (hCap : exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX)
@@ -248,6 +251,7 @@ inductive ForgeryWitness (H : HashOracle) (seed : Bytes 32)
       (hLeaves : extractUporsLeaves (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some leaves)
       (hCodes : extractUporsCodes (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some codes)
       (j : Fin UPORS_K) (c : Fin UPORS_N)
+      (hLtSteps : uporsDigit (codes j) c < UPORS_STEPS)
       (hNotCovered : ∀ q ∈ Q, ¬ queryCoversUporsChain H (deriveKeys H seed) q
         (extractLeafAddr (forgedSelectDigest H (deriveKeys H seed) ctx M σ))
         (leaves[j.val]'(by omega)) c (uporsDigit (codes j) c))
@@ -339,8 +343,8 @@ private theorem layer_forgery_extract (H : HashOracle) (seed : Bytes 32)
         (fun _ => rfl)
         leaf (layerLeaf_lt leafAddr ℓ.val)
         forgedPk (List.ofFn (σ.layers ℓ).auth) (by simp) hpk hRoot with
-      ⟨lvl, p, L₁, R₁, h1, h2, hdiff, hcol⟩
-    exact ForgeryWitness.hypertreeNodeSecondPreimage ℓ tree hTree lvl p ⟨h1, h2⟩ L₁ R₁ hdiff hcol
+      ⟨lvl, p, L₁, R₁, h1, h2, hp, hdiff, hcol⟩
+    exact ForgeryWitness.hypertreeNodeSecondPreimage ℓ tree hTree lvl p ⟨h1, h2⟩ hp L₁ R₁ hdiff hcol
 
 /-- Helper: top-down induction on the 6 hypertree layers (`k = 6` down to `0`). -/
 private theorem hypertree_top_down_extract (H : HashOracle) (seed : Bytes 32)
@@ -447,9 +451,15 @@ private theorem upors_forgery_extract (H : HashOracle) (seed : Bytes 32)
               · simp only [hAll, ↓reduceIte] at hUpors'
                 have hRootEq : rootVal = uporsRoot H k.k_sec k.k_pub leafAddr hAddr48 := Option.some.inj hUpors'
                 rw [hRootEq] at hClimb
+                have hLeafPairsBound : ∀ xv ∈ leafPairs, xv.1 < 2 ^ UPORS_HEIGHT := by
+                  intro xv hxv
+                  unfold leafPairs at hxv
+                  rw [List.mem_ofFn] at hxv
+                  rcases hxv with ⟨idxJ, rfl⟩
+                  exact (extractUporsLeaves_props hLeaves).2.2 _ (List.getElem_mem _)
                 rcases octopus_forgery_collision (treeCombine H k.k_pub uporsLayerByte leafAddr hAddr48)
                     (uporsLeafFn H k.k_sec k.k_pub leafAddr hAddr48) UPORS_HEIGHT leafPairs
-                    (List.ofFn σ.uporsSibs) remSibs hClimb with hAllLeaves | ⟨lvl, p, L₁, R₁, h1, h2, hdiff, hcol⟩
+                    (List.ofFn σ.uporsSibs) remSibs hLeafPairsBound hClimb with hAllLeaves | ⟨lvl, p, L₁, R₁, h1, h2, hp, hdiff, hcol⟩
                 · by_cases hCover : ∀ (j : Fin UPORS_K) (c : Fin UPORS_N),
                       ∃ q ∈ Q, queryCoversUporsChain H k q leafAddr (leaves[j.val]'(by omega)) c (uporsDigit (codes j) c)
                   · exact ForgeryWitness.uporsCover leaves hLen hNodup hCap codes hFreshSeed hFreshSel hLeaves hCodes hCover
@@ -460,9 +470,37 @@ private theorem upors_forgery_extract (H : HashOracle) (seed : Bytes 32)
                     have hNotAllC : ∃ c : Fin UPORS_N,
                         ¬ ∃ q ∈ Q, queryCoversUporsChain H k q leafAddr (leaves[j.val]'(by omega)) c (uporsDigit (codes j) c) :=
                       Classical.not_forall.mp hjNot
-                    rcases hNotAllC with ⟨c, hcNot⟩
-                    have hNever : ∀ q ∈ Q, ¬ queryCoversUporsChain H k q leafAddr (leaves[j.val]'(by omega)) c (uporsDigit (codes j) c) :=
-                      fun q hq hr => hcNot ⟨q, hq, hr⟩
+                    rcases hNotAllC with ⟨c0, hc0Not⟩
+                    have hNever0 : ∀ q ∈ Q, ¬ queryCoversUporsChain H k q leafAddr (leaves[j.val]'(by omega)) c0 (uporsDigit (codes j) c0) :=
+                      fun q hq hr => hc0Not ⟨q, hq, hr⟩
+                    -- Select `c : Fin 3` strictly below endpoint (`uporsDigit (codes j) c < 23`) that is ALSO uncovered:
+                    -- if `c0` already has digit < 23, keep `c0`; if `d_{c0} = 23`, then NO `q ∈ Q` opens `leaves[j]` at all
+                    -- (since every valid codeword digit is ≤ 23), and `d_0 + d_1 + d_2 = 42` guarantees some `c' : Fin 3` with `d_{c'} ≤ 14 < 23`.
+                    have hStrictC : ∃ c : Fin UPORS_N,
+                        uporsDigit (codes j) c < UPORS_STEPS ∧
+                        ∀ q ∈ Q, ¬ queryCoversUporsChain H k q leafAddr (leaves[j.val]'(by omega)) c (uporsDigit (codes j) c) := by
+                      by_cases hlt0 : uporsDigit (codes j) c0 < UPORS_STEPS
+                      · exact ⟨c0, hlt0, hNever0⟩
+                      · have hEq23 : uporsDigit (codes j) c0 = UPORS_STEPS := by
+                          have hle := uporsDigit_le_23 (codes j) c0; omega
+                        have hSum42 := uporsCode_sum (codes j)
+                        have hSumExp : uporsDigit (codes j) ⟨0, by decide⟩ +
+                                       uporsDigit (codes j) ⟨1, by decide⟩ +
+                                       uporsDigit (codes j) ⟨2, by decide⟩ = UPORS_SUM := by
+                          simpa [finSum, UPORS_N] using hSum42
+                        have hExistsLt : ∃ c' : Fin UPORS_N, uporsDigit (codes j) c' < UPORS_STEPS := by
+                          by_cases h0 : uporsDigit (codes j) ⟨0, by decide⟩ < UPORS_STEPS
+                          · exact ⟨⟨0, by decide⟩, h0⟩
+                          · by_cases h1 : uporsDigit (codes j) ⟨1, by decide⟩ < UPORS_STEPS
+                            · exact ⟨⟨1, by decide⟩, h1⟩
+                            · refine ⟨⟨2, by decide⟩, ?_⟩
+                              unfold UPORS_STEPS UPORS_W UPORS_SUM at *; omega
+                        rcases hExistsLt with ⟨c', hc'Lt⟩
+                        refine ⟨c', hc'Lt, fun q hq hCov => hNever0 q hq ?_⟩
+                        rcases hCov with ⟨hAddrEq, qLeaves, hQLen, qCodes, qi, hQLeaves, hQCap, hQCodes, hQIdx, _⟩
+                        exact ⟨hAddrEq, qLeaves, hQLen, qCodes, qi, hQLeaves, hQCap, hQCodes, hQIdx,
+                          by rw [hEq23]; exact uporsDigit_le_23 (qCodes qi) c0⟩
+                    rcases hStrictC with ⟨c, hLtSteps, hNever⟩
                     let leaf := leaves[j.val]'(by omega)
                     let leafU16 := UInt16.ofNat leaf
                     let digits := fun ch : Fin UPORS_N => uporsDigit (codes j) ch
@@ -485,10 +523,10 @@ private theorem upors_forgery_extract (H : HashOracle) (seed : Bytes 32)
                           (chainStepFn H k.k_pub uporsLayerByte leafAddr hAddr48 leafU16 c.val)
                           (chainStart H k.k_sec uporsLayerByte leafAddr hAddr48 leafU16 UPORS_N c.val)
                           (σ.uporsChains j c) hd hchainEq with hpre | ⟨s, a, _, hs2, hne_a, hcol⟩
-                      · exact ForgeryWitness.uporsUnrevealedChainPreimage leaves hLen hNodup hCap codes hLeaves hCodes j c hNever hpre
+                      · exact ForgeryWitness.uporsUnrevealedChainPreimage leaves hLen hNodup hCap codes hLeaves hCodes j c hLtSteps hNever hpre
                       · exact ForgeryWitness.uporsChainSecondPreimage leafAddr hAddr48 leafU16 c s hs2 a hne_a hcol
                     · exact ForgeryWitness.uporsLeafSecondPreimage leafAddr hAddr48 leafU16 forgedEnds hEnds hPkEq
-                · exact ForgeryWitness.uporsNodeSecondPreimage leafAddr hAddr48 lvl p ⟨h1, h2⟩ L₁ R₁ hdiff hcol
+                · exact ForgeryWitness.uporsNodeSecondPreimage leafAddr hAddr48 lvl p ⟨h1, h2⟩ hp L₁ R₁ hdiff hcol
               · simp only [hAll] at hUpors'; cases hUpors'
 
 /--

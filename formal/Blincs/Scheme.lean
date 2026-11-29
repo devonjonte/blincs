@@ -298,24 +298,66 @@ def extractUporsLeavesAux (D_sel : Bytes 32) : (i rem : Nat) → List Nat → Op
 def extractUporsLeaves (D_sel : Bytes 32) : Option (List Nat) :=
   extractUporsLeavesAux D_sel 0 UPORS_K []
 
+private theorem strictlySorted_pairwise : ∀ {l : List Nat}, StrictlySorted l → l.Pairwise (· < ·)
+  | [], _ => List.Pairwise.nil
+  | [_], _ => List.pairwise_singleton _ _
+  | _ :: _ :: _, hs =>
+    List.pairwise_cons.mpr ⟨strictlySorted_head_lt_all hs, strictlySorted_pairwise hs.2⟩
+
+private theorem insertSortedDedup_lt (x B : Nat) (hx : x < B) :
+    ∀ {l : List Nat}, (∀ z ∈ l, z < B) → ∀ z ∈ insertSortedDedup x l, z < B
+  | [], _, z, hz => by simp [insertSortedDedup] at hz; subst hz; exact hx
+  | y :: ys, hl, z, hz => by
+    unfold insertSortedDedup at hz
+    by_cases h1 : x < y
+    · rw [ite_eq_left h1] at hz
+      simp only [List.mem_cons] at hz
+      rcases hz with rfl | rfl | hm
+      · exact hx
+      · exact hl z (by simp)
+      · exact hl z (by simp [hm])
+    · rw [ite_eq_right h1] at hz
+      by_cases h2 : x = y
+      · rw [ite_eq_left h2] at hz; exact hl z hz
+      · rw [ite_eq_right h2] at hz
+        simp only [List.mem_cons] at hz
+        rcases hz with rfl | hm
+        · exact hl z (by simp)
+        · exact insertSortedDedup_lt x B hx (fun w hw => hl w (by simp [hw])) z hm
+
+private theorem readBits_lt_pow (bs : Bytes 32) (startBit width : Nat) :
+    readBits bs startBit width < 2 ^ width := by
+  unfold readBits
+  exact Nat.mod_lt _ (Nat.two_pow_pos width)
+
 private theorem extractUporsLeavesAux_spec (D_sel : Bytes 32) :
     ∀ (i rem : Nat) (acc leaves : List Nat),
       StrictlySorted acc →
+      (∀ z ∈ acc, z < 2 ^ UPORS_HEIGHT) →
       extractUporsLeavesAux D_sel i rem acc = some leaves →
-      leaves.length = UPORS_K ∧ StrictlySorted leaves
-  | _, 0, acc, leaves, hs, heq => by
+      leaves.length = UPORS_K ∧ StrictlySorted leaves ∧ (∀ z ∈ leaves, z < 2 ^ UPORS_HEIGHT)
+  | _, 0, acc, leaves, hs, hb, heq => by
     unfold extractUporsLeavesAux at heq
     by_cases h : acc.length = UPORS_K
-    · rw [ite_eq_left h] at heq; cases heq; exact ⟨h, hs⟩
+    · rw [ite_eq_left h] at heq; cases heq; exact ⟨h, hs, hb⟩
     · rw [ite_eq_right h] at heq; cases heq
-  | i, rem + 1, acc, leaves, hs, heq => by
+  | i, rem + 1, acc, leaves, hs, hb, heq => by
     unfold extractUporsLeavesAux at heq
-    exact extractUporsLeavesAux_spec D_sel (i + 1) rem _ leaves (insertSortedDedup_strictlySorted _ hs) heq
+    exact extractUporsLeavesAux_spec D_sel (i + 1) rem _ leaves
+      (insertSortedDedup_strictlySorted _ hs)
+      (insertSortedDedup_lt _ _ (readBits_lt_pow D_sel (i * UPORS_HEIGHT) UPORS_HEIGHT) hb)
+      heq
+
+theorem extractUporsLeaves_props {D_sel : Bytes 32} {leaves : List Nat}
+    (h : extractUporsLeaves D_sel = some leaves) :
+    leaves.length = UPORS_K ∧ leaves.Pairwise (· < ·) ∧ (∀ z ∈ leaves, z < 2 ^ UPORS_HEIGHT) := by
+  have ⟨hlen, hsort, hb⟩ := extractUporsLeavesAux_spec D_sel 0 UPORS_K [] leaves trivial (by intro _ h; cases h) h
+  exact ⟨hlen, strictlySorted_pairwise hsort, hb⟩
 
 theorem extractUporsLeaves_spec {D_sel : Bytes 32} {leaves : List Nat}
     (h : extractUporsLeaves D_sel = some leaves) :
     leaves.length = UPORS_K ∧ leaves.Nodup := by
-  have ⟨hlen, hsort⟩ := extractUporsLeavesAux_spec D_sel 0 UPORS_K [] leaves trivial h
+  have ⟨hlen, hsort, _⟩ := extractUporsLeavesAux_spec D_sel 0 UPORS_K [] leaves trivial (by intro _ h; cases h) h
   exact ⟨hlen, strictlySorted_nodup hsort⟩
 
 /-- Byte-aligned 104-bit little-endian integer `X` in `D_sel[19..32]` (`bits 152..256`, `SPEC.md §8.1`). -/
@@ -338,17 +380,24 @@ def uporsExtract (H : HashOracle) (K_sec K_pub : Bytes 32)
   octopusExtractAux (treeCombine H K_pub uporsLayerByte leafAddr hAddr)
     (uporsLeafFn H K_sec K_pub leafAddr hAddr) 0 UPORS_HEIGHT leaves
 
-/-- Single-digest `FEW_SELECT` validity predicate (`SPEC.md §8.1`):
-    extracts `9` distinct leaves whose Octopus proof climbs to `[0]` with `exactOctopusSibs ≤ 45`,
+/-- **Secret-Independent Octopus Root-Collapse Theorem (`SPEC.md §10.2`):**
+    For EVERY `D_sel` with 9 distinct extracted leaves, `(uporsExtract ... leaves).1 = [0]`
+    holds unconditionally for ALL `H, K_sec, K_pub, leafAddr` — it is NOT a secret-dependent condition. -/
+theorem uporsExtract_fst_eq_zero (H : HashOracle) (K_sec K_pub : Bytes 32)
+    (leafAddr : Nat) (hAddr : leafAddr < 2 ^ 48) {D_sel : Bytes 32} {leaves : List Nat}
+    (hLeaves : extractUporsLeaves D_sel = some leaves) :
+    (uporsExtract H K_sec K_pub leafAddr hAddr leaves).1 = [0] := by
+  have ⟨hlen, hpw, hb⟩ := extractUporsLeaves_props hLeaves
+  have hne : leaves ≠ [] := by intro h; rw [h] at hlen; cases hlen
+  exact octopusExtractAux_fst_eq_zero _ _ 0 UPORS_HEIGHT leaves hne hpw hb
+
+/-- Single-digest `FEW_SELECT` validity predicate (`SPEC.md §8.1`, strictly public-oracle only):
+    extracts `9` distinct leaves with `exactOctopusSibs ≤ 45`,
     AND satisfies `extractUporsX D_sel < UPORS_CODE_LIMIT` for unbiased base-376 codewords. -/
-def ValidUporsSelection (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Bytes 32) (ctrFt : UInt32) : Prop :=
+def ValidUporsSelection (H : HashOracle) (K_pub : Bytes 32) (D_seed : Bytes 32) (ctrFt : UInt32) : Prop :=
   let D_sel := fewSelectDigest H K_pub D_seed ctrFt
-  let leafAddr := extractLeafAddr D_sel
-  let hAddr48 := extractLeafAddr_lt_48 D_sel
   ∃ leaves : List Nat,
     extractUporsLeaves D_sel = some leaves ∧
-    leaves.length = UPORS_K ∧
-    (uporsExtract H K_sec K_pub leafAddr hAddr48 leaves).1 = [0] ∧
     exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX ∧
     extractUporsX D_sel < UPORS_CODE_LIMIT
 
@@ -863,7 +912,7 @@ def verify (H : HashOracle) (id : Bytes 32) (ctx M : List UInt8) (σ : Imprint) 
 -- ---------------------------------------------------------------------------
 
 theorem uporsVerify_honest (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Bytes 32) (ctrFt : UInt32)
-    (hSel : ValidUporsSelection H K_sec K_pub D_seed ctrFt) :
+    (hSel : ValidUporsSelection H K_pub D_seed ctrFt) :
     let D_sel := fewSelectDigest H K_pub D_seed ctrFt
     let leafAddr := extractLeafAddr D_sel
     let hAddr48 := extractLeafAddr_lt_48 D_sel
@@ -874,7 +923,11 @@ theorem uporsVerify_honest (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : B
       (uporsSignChains H K_sec K_pub leafAddr hAddr48 leaves codes)
       (padSibs sibs) =
     some (uporsRoot H K_sec K_pub leafAddr hAddr48) := by
-  rcases hSel with ⟨leaves, hLeaves, hLen, hTop, hExactSibs, hX⟩
+  rcases hSel with ⟨leaves, hLeaves, hExactSibs, hX⟩
+  have hLen : leaves.length = UPORS_K := (extractUporsLeaves_spec hLeaves).1
+  have hTop : (uporsExtract H K_sec K_pub (extractLeafAddr (fewSelectDigest H K_pub D_seed ctrFt))
+      (extractLeafAddr_lt_48 (fewSelectDigest H K_pub D_seed ctrFt)) leaves).1 = [0] :=
+    uporsExtract_fst_eq_zero H K_sec K_pub _ _ hLeaves
   let codes : Fin UPORS_K → Fin UPORS_C :=
     let r := extractUporsX (fewSelectDigest H K_pub D_seed ctrFt) % UPORS_CODE_MOD
     fun j => ⟨(r / (UPORS_C ^ j.val)) % UPORS_C, Nat.mod_lt _ (by decide)⟩
@@ -1007,7 +1060,7 @@ theorem blincs_completeness (H : HashOracle) (seed draw : Bytes 32) (ctx M : Lis
             let short := contentShort H k.k_content e ctx M
             let r := trunc16 (H.keyed k.k_r (short ++ frameContext ctx))
             let D_seed := messageDigest H k.k_pub r k.root short ctx
-            ValidUporsSelection H k.k_sec k.k_pub D_seed ctrFt)
+            ValidUporsSelection H k.k_pub D_seed ctrFt)
     (hCtrs : let k := deriveKeys H seed
              let e := trunc16 (H.keyed k.k_salt draw.toList)
              let short := contentShort H k.k_content e ctx M
@@ -1543,24 +1596,20 @@ theorem checkValidWotsHash_iff (h : Bytes 16) :
 theorem checkValidWotsHash_eq_true {h : Bytes 16} (hc : checkValidWotsHash h = true) :
     ValidWotsHash h := (checkValidWotsHash_iff h).mp hc
 
-/-- Decidable check of single-digest `ValidUporsSelection` (`SPEC.md §8.1`). -/
-def checkValidUporsSel (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Bytes 32) (ctr : Nat) : Bool :=
+/-- Decidable check of single-digest `ValidUporsSelection` (`SPEC.md §8.1`, strictly public-oracle only). -/
+def checkValidUporsSel (H : HashOracle) (K_pub : Bytes 32) (D_seed : Bytes 32) (ctr : Nat) : Bool :=
   if ctr < 2 ^ 32 then
     let D_sel := fewSelectDigest H K_pub D_seed (UInt32.ofNat ctr)
-    let leafAddr := extractLeafAddr D_sel
-    let hAddr48 := extractLeafAddr_lt_48 D_sel
     match extractUporsLeaves D_sel with
     | none => false
     | some leaves =>
-      (leaves.length == UPORS_K) &&
-      ((uporsExtract H K_sec K_pub leafAddr hAddr48 leaves).1 == [0]) &&
       decide (exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX) &&
       decide (extractUporsX D_sel < UPORS_CODE_LIMIT)
   else false
 
-theorem checkValidUporsSel_iff (H : HashOracle) (K_sec K_pub D_seed : Bytes 32) (ctr : Nat) :
-    checkValidUporsSel H K_sec K_pub D_seed ctr = true ↔
-      ctr < 2 ^ 32 ∧ ValidUporsSelection H K_sec K_pub D_seed (UInt32.ofNat ctr) := by
+theorem checkValidUporsSel_iff (H : HashOracle) (K_pub D_seed : Bytes 32) (ctr : Nat) :
+    checkValidUporsSel H K_pub D_seed ctr = true ↔
+      ctr < 2 ^ 32 ∧ ValidUporsSelection H K_pub D_seed (UInt32.ofNat ctr) := by
   unfold checkValidUporsSel ValidUporsSelection
   constructor
   · intro hc
@@ -1571,20 +1620,20 @@ theorem checkValidUporsSel_iff (H : HashOracle) (K_sec K_pub D_seed : Bytes 32) 
       | none => rw [hl] at hc; cases hc
       | some leaves =>
         rw [hl] at hc
-        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
-        exact ⟨hlt, leaves, hl, hc.1.1.1, hc.1.1.2, hc.1.2, hc.2⟩
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+        exact ⟨hlt, leaves, hl, hc.1, hc.2⟩
     · rw [ite_eq_right hlt] at hc; cases hc
-  · intro ⟨hlt, leaves, hl, hlen, htop, hcap, hx⟩
+  · intro ⟨hlt, leaves, hl, hcap, hx⟩
     rw [ite_eq_left hlt]
     dsimp only
     rw [hl]
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-    exact ⟨⟨⟨hlen, htop⟩, hcap⟩, hx⟩
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨hcap, hx⟩
 
-theorem checkValidUporsSel_eq_true {H : HashOracle} {K_sec K_pub D_seed : Bytes 32} {ctr : Nat}
-    (hc : checkValidUporsSel H K_sec K_pub D_seed ctr = true) :
-    ctr < 2 ^ 32 ∧ ValidUporsSelection H K_sec K_pub D_seed (UInt32.ofNat ctr) :=
-  (checkValidUporsSel_iff H K_sec K_pub D_seed ctr).mp hc
+theorem checkValidUporsSel_eq_true {H : HashOracle} {K_pub D_seed : Bytes 32} {ctr : Nat}
+    (hc : checkValidUporsSel H K_pub D_seed ctr = true) :
+    ctr < 2 ^ 32 ∧ ValidUporsSelection H K_pub D_seed (UInt32.ofNat ctr) :=
+  (checkValidUporsSel_iff H K_pub D_seed ctr).mp hc
 
 /-- Normative bounded minimum-counter `WOTS+C` search over `[0, 2^24)`, failing closed on exhaustion. -/
 def findMinWotsCtr (H : HashOracle) (K_pub : Bytes 32) (layer : UInt8)
@@ -1617,7 +1666,7 @@ def signNormative (H : HashOracle) (seed draw : Bytes 32) (ctx M : List UInt8) :
     let short := contentShort H k.k_content e ctx M
     let r := trunc16 (H.keyed k.k_r (short ++ frameContext ctx))
     let D_seed := messageDigest H k.k_pub r k.root short ctx
-    match findMinAux (checkValidUporsSel H k.k_sec k.k_pub D_seed) 0 (2 ^ 32) with
+    match findMinAux (checkValidUporsSel H k.k_pub D_seed) 0 (2 ^ 32) with
     | none => none
     | some ctrFtNat =>
       let ctrFt := UInt32.ofNat ctrFtNat
@@ -1676,7 +1725,7 @@ theorem signNormative_sound (H : HashOracle) (seed draw : Bytes 32) (ctx M : Lis
      let D_sel := fewSelectDigest H k.k_pub D_seed σ.ctrFt
      let leafAddr := extractLeafAddr D_sel
      let hAddr := extractLeafAddr_lt_48 D_sel
-     (∀ y < σ.ctrFt.toNat, ¬ ValidUporsSelection H k.k_sec k.k_pub D_seed (UInt32.ofNat y)) ∧
+     (∀ y < σ.ctrFt.toNat, ¬ ValidUporsSelection H k.k_pub D_seed (UInt32.ofNat y)) ∧
      (∀ (ℓ : Fin LAYERS) (y : U24), y.val < (σ.layers ℓ).ctr.val →
        ¬ ValidWotsHash (wotsMsgHash H k.k_pub (UInt8.ofNat ℓ.val) (layerTree leafAddr ℓ.val)
          (layerTree_lt_48 leafAddr ℓ.val hAddr)
@@ -1691,7 +1740,7 @@ theorem signNormative_sound (H : HashOracle) (seed draw : Bytes 32) (ctx M : Lis
     let short := contentShort H k.k_content e ctx M
     let r := trunc16 (H.keyed k.k_r (short ++ frameContext ctx))
     let D_seed := messageDigest H k.k_pub r k.root short ctx
-    cases hFt : findMinAux (checkValidUporsSel H k.k_sec k.k_pub D_seed) 0 (2 ^ 32) with
+    cases hFt : findMinAux (checkValidUporsSel H k.k_pub D_seed) 0 (2 ^ 32) with
     | none => rw [hFt] at hsig; cases hsig
     | some ctrFtNat =>
       rw [hFt] at hsig
@@ -1733,7 +1782,7 @@ theorem signNormative_sound (H : HashOracle) (seed draw : Bytes 32) (ctx M : Lis
           simp [imprintWithCounters, ctrFt, UInt32.toNat_ofNat']; omega
         rw [hnat] at hy
         have hfalse := hFtMin y (Nat.zero_le _) hy
-        have htrue := (checkValidUporsSel_iff H k.k_sec k.k_pub D_seed y).mpr ⟨by omega, hVal⟩
+        have htrue := (checkValidUporsSel_iff H k.k_pub D_seed y).mpr ⟨by omega, hVal⟩
         rw [hfalse] at htrue; cases htrue
       · intro ⟨lv, hlv⟩ y hy hVal
         have hfalse : checkValidWotsHash (wotsMsgHash H k.k_pub (UInt8.ofNat lv)

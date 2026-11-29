@@ -297,21 +297,23 @@ theorem merkleNode_eq_treeNodeAt {H : Type} (combine : Nat → Nat → H → H �
 
 private theorem merkle_forgery_collision_target_aux {H : Type} (combine : Nat → Nat → H → H → H)
     (leafFn : Nat → H) :
-    ∀ (h pos : Nat) (leaves : Fin (2 ^ h) → H) (idx : Nat) (hi : idx < 2 ^ h)
+    ∀ (h cap pos : Nat) (leaves : Fin (2 ^ h) → H) (idx : Nat) (hi : idx < 2 ^ h)
       (leaf' : H) (path : List H),
+      pos < 2 ^ cap →
       (∀ i : Fin (2 ^ h), leaves i = leafFn (pos * 2 ^ h + i.val)) →
       path.length = h →
       leaf' ≠ leaves ⟨idx, hi⟩ →
       merkleReconstructAux combine 1 (pos * 2 ^ h + idx) leaf' path = merkleNode combine h pos leaves →
       ∃ level p L₁ R₁,
         1 ≤ level ∧ level ≤ h ∧
+        p < 2 ^ (cap + h - level) ∧
         (L₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p) ∨
          R₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p + 1)) ∧
         combine level p L₁ R₁ =
           combine level p (treeNodeAt combine leafFn (level - 1) (2 * p))
                           (treeNodeAt combine leafFn (level - 1) (2 * p + 1)) := by
-  intro h pos leaves idx hi leaf' path hmatch hlen hne hroot
-  induction h generalizing pos idx leaf' path with
+  intro h cap pos leaves idx hi leaf' path hpos hmatch hlen hne hroot
+  induction h generalizing cap pos idx leaf' path with
   | zero =>
     have hp : path = [] := List.eq_nil_of_length_eq_zero hlen
     subst hp
@@ -339,6 +341,8 @@ private theorem merkle_forgery_collision_target_aux {H : Type} (combine : Nat �
       merkleNode_eq_treeNodeAt_aux combine leafFn h (2 * pos) (leftHalf leaves) hmatchL
     have hEqR : merkleNode combine h (2 * pos + 1) (rightHalf leaves) = treeNodeAt combine leafFn h (2 * pos + 1) :=
       merkleNode_eq_treeNodeAt_aux combine leafFn h (2 * pos + 1) (rightHalf leaves) hmatchR
+    have hposL : 2 * pos < 2 ^ (cap + 1) := by rw [Nat.pow_succ]; omega
+    have hposR : 2 * pos + 1 < 2 ^ (cap + 1) := by rw [Nat.pow_succ]; omega
     by_cases hleft : idx < 2 ^ h
     · have hidx_eq : pos * 2 ^ (h + 1) + idx = (2 * pos) * 2 ^ h + idx := by rw [pos_mul_pow_succ]
       rw [shift_right_left hleft] at hroot
@@ -351,13 +355,15 @@ private theorem merkle_forgery_collision_target_aux {H : Type} (combine : Nat �
       · have hleaf_ne : leaf' ≠ leftHalf leaves ⟨idx, hleft⟩ := hne
         have hsub' : merkleReconstructAux combine 1 ((2 * pos) * 2 ^ h + idx) leaf' pInit = subHonest := by
           simpa [subForged, hidx_eq] using hsub
-        rcases ih (2 * pos) (leftHalf leaves) idx hleft leaf' pInit hmatchL hpInit_len hleaf_ne hsub' with
-          ⟨lvl, p, L₁, R₁, h1, h2, hdiff, hcol⟩
-        exact ⟨lvl, p, L₁, R₁, h1, by omega, hdiff, hcol⟩
+        rcases ih (cap + 1) (2 * pos) (leftHalf leaves) idx hleft leaf' pInit hposL hmatchL hpInit_len hleaf_ne hsub' with
+          ⟨lvl, p, L₁, R₁, h1, h2, hp, hdiff, hcol⟩
+        have hpow : cap + 1 + h - lvl = cap + (h + 1) - lvl := by omega
+        exact ⟨lvl, p, L₁, R₁, h1, by omega, by rwa [hpow] at hp, hdiff, hcol⟩
       · rw [hEqL, hEqR] at hroot
         have hsub' : subForged ≠ treeNodeAt combine leafFn h (2 * pos) := by
           simpa [subHonest, hEqL] using hsub
-        exact ⟨h + 1, pos, subForged, topSib, by omega, Nat.le_refl _, Or.inl hsub', hroot⟩
+        have hpow : cap + (h + 1) - (h + 1) = cap := by omega
+        exact ⟨h + 1, pos, subForged, topSib, by omega, Nat.le_refl _, by rw [hpow]; exact hpos, Or.inl hsub', hroot⟩
     · have hrem : idx - 2 ^ h < 2 ^ h := by rw [Nat.pow_succ] at hi; omega
       have hidx_eq : pos * 2 ^ (h + 1) + idx = (2 * pos + 1) * 2 ^ h + (idx - 2 ^ h) := by
         rw [pos_mul_pow_succ, Nat.add_mul, Nat.one_mul]; omega
@@ -377,17 +383,20 @@ private theorem merkle_forgery_collision_target_aux {H : Type} (combine : Nat �
           simpa [rightHalf, hfin] using heq
         have hsub' : merkleReconstructAux combine 1 ((2 * pos + 1) * 2 ^ h + (idx - 2 ^ h)) leaf' pInit = subHonest := by
           simpa [subForged, hidx_eq] using hsub
-        rcases ih (2 * pos + 1) (rightHalf leaves) (idx - 2 ^ h) hrem leaf' pInit hmatchR hpInit_len hleaf_ne hsub' with
-          ⟨lvl, p, L₁, R₁, h1, h2, hdiff, hcol⟩
-        exact ⟨lvl, p, L₁, R₁, h1, by omega, hdiff, hcol⟩
+        rcases ih (cap + 1) (2 * pos + 1) (rightHalf leaves) (idx - 2 ^ h) hrem leaf' pInit hposR hmatchR hpInit_len hleaf_ne hsub' with
+          ⟨lvl, p, L₁, R₁, h1, h2, hp, hdiff, hcol⟩
+        have hpow : cap + 1 + h - lvl = cap + (h + 1) - lvl := by omega
+        exact ⟨lvl, p, L₁, R₁, h1, by omega, by rwa [hpow] at hp, hdiff, hcol⟩
       · rw [hEqL, hEqR] at hroot
         have hsub' : subForged ≠ treeNodeAt combine leafFn h (2 * pos + 1) := by
           simpa [subHonest, hEqR] using hsub
-        exact ⟨h + 1, pos, topSib, subForged, by omega, Nat.le_refl _, Or.inr hsub', hroot⟩
+        have hpow : cap + (h + 1) - (h + 1) = cap := by omega
+        exact ⟨h + 1, pos, topSib, subForged, by omega, Nat.le_refl _, by rw [hpow]; exact hpos, Or.inr hsub', hroot⟩
 
 /-- **Target-Bound Top-level Merkle Forgery Collision Theorem:**
-    extracts an explicit `(level, p)` and forged pair `(L₁, R₁)` distinct from the EXACT honest
-    child pair `(treeNodeAt ... (level - 1) (2 * p), treeNodeAt ... (level - 1) (2 * p + 1))`
+    extracts an explicit physically bounded `(level, p)` (`1 ≤ level ≤ h`, `p < 2^(h - level)`)
+    and forged pair `(L₁, R₁)` distinct from the EXACT honest child pair
+    `(treeNodeAt ... (level - 1) (2 * p), treeNodeAt ... (level - 1) (2 * p + 1))`
     that collides onto the exact honest node `treeNodeAt ... level p`. -/
 theorem merkle_forgery_collision {H : Type} (combine : Nat → Nat → H → H → H)
     (leafFn : Nat → H) (h : Nat) (leaves : Fin (2 ^ h) → H)
@@ -398,13 +407,15 @@ theorem merkle_forgery_collision {H : Type} (combine : Nat → Nat → H → H �
     (hroot : merkleReconstruct combine idx leaf' path = merkleNode combine h 0 leaves) :
     ∃ level p L₁ R₁,
       1 ≤ level ∧ level ≤ h ∧
+      p < 2 ^ (h - level) ∧
       (L₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p) ∨
        R₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p + 1)) ∧
       combine level p L₁ R₁ =
         combine level p (treeNodeAt combine leafFn (level - 1) (2 * p))
                         (treeNodeAt combine leafFn (level - 1) (2 * p + 1)) := by
-  apply merkle_forgery_collision_target_aux combine leafFn h 0 leaves idx hi leaf' path (by simpa using hmatch) hlen hne
-  simpa [merkleReconstruct] using hroot
+  have hres := merkle_forgery_collision_target_aux combine leafFn h 0 0 leaves idx hi leaf' path
+    (by simp) (by simpa using hmatch) hlen hne (by simpa [merkleReconstruct] using hroot)
+  simpa using hres
 
 -- ---------------------------------------------------------------------------
 -- Single-Tree Bottom-Up Octopus Multi-Proofs (`SPEC.md §10.2`, U-PORS)
@@ -566,15 +577,89 @@ theorem octopusClimbAux_extract {H : Type} (combine : Nat → Nat → H → H �
         rw [hadd] at hih
         exact hih
 
-/-- One-level target-bound constructive Octopus forgery collision extractor. -/
+/-- One-level coordinate bound preservation for `octopusClimbLevel`. -/
+private theorem octopusClimbLevel_bound_len {H : Type} (combineLevel : Nat → H → H → H) (bound : Nat) :
+    ∀ (n : Nat) (cur : List (Nat × H)), cur.length ≤ n →
+      ∀ (sibs : List H) (ps : List (Nat × H)) (remSibs : List H),
+        octopusClimbLevel combineLevel cur sibs = some (ps, remSibs) →
+        (∀ xv ∈ cur, xv.1 < 2 * bound) →
+        (∀ pv ∈ ps, pv.1 < bound) := by
+  intro n
+  induction n with
+  | zero =>
+    intro cur hlen _ _ _ hcl _
+    cases cur with
+    | nil =>
+      simp only [octopusClimbLevel, Option.some.injEq, Prod.mk.injEq] at hcl
+      rcases hcl with ⟨rfl, _⟩; intro _ h; cases h
+    | cons _ _ => simp at hlen
+  | succ n ih =>
+    intro cur hlen sibs ps remSibs hcl hb
+    cases cur with
+    | nil =>
+      simp only [octopusClimbLevel, Option.some.injEq, Prod.mk.injEq] at hcl
+      rcases hcl with ⟨rfl, _⟩; intro _ h; cases h
+    | cons head rest =>
+      rcases head with ⟨x, vx⟩
+      have hx : x < 2 * bound := hb (x, vx) (by simp)
+      cases rest with
+      | nil =>
+        cases sibs with
+        | nil => simp [octopusClimbLevel] at hcl
+        | cons sib restSibs =>
+          simp only [octopusClimbLevel, Option.some.injEq, Prod.mk.injEq] at hcl
+          rcases hcl with ⟨rfl, _⟩
+          intro pv hpv
+          simp only [List.mem_singleton] at hpv
+          subst hpv; dsimp only; omega
+      | cons head2 ys =>
+        rcases head2 with ⟨y, vy⟩
+        simp only [octopusClimbLevel] at hcl
+        by_cases hpair : x % 2 = 0 ∧ y = x + 1
+        · rw [ite_eq_left hpair] at hcl
+          cases hrec : octopusClimbLevel combineLevel ys sibs with
+          | none => rw [hrec] at hcl; cases hcl
+          | some res =>
+            rcases res with ⟨ps', rSibs⟩
+            rw [hrec] at hcl
+            simp only [Option.some.injEq, Prod.mk.injEq] at hcl
+            rcases hcl with ⟨rfl, _⟩
+            have htail := ih ys (by simp at hlen; omega) sibs ps' rSibs hrec (fun xv h => hb xv (by simp [h]))
+            intro pv hpv
+            simp only [List.mem_cons] at hpv
+            rcases hpv with rfl | hp
+            · dsimp only; omega
+            · exact htail pv hp
+        · rw [ite_eq_right hpair] at hcl
+          cases sibs with
+          | nil => cases hcl
+          | cons sib restSibs =>
+            dsimp only at hcl
+            cases hrec : octopusClimbLevel combineLevel ((y, vy) :: ys) restSibs with
+            | none => rw [hrec] at hcl; cases hcl
+            | some res =>
+              rcases res with ⟨ps', rSibs⟩
+              rw [hrec] at hcl
+              simp only [Option.some.injEq, Prod.mk.injEq] at hcl
+              rcases hcl with ⟨rfl, _⟩
+              have htail := ih ((y, vy) :: ys) (by simp at hlen; omega) restSibs ps' rSibs hrec (fun xv h => hb xv (by simp [h]))
+              intro pv hpv
+              simp only [List.mem_cons] at hpv
+              rcases hpv with rfl | hp
+              · dsimp only; omega
+              · exact htail pv hp
+
+/-- One-level target-bound constructive Octopus forgery collision extractor with physical position bound `p < bound`. -/
 private theorem octopusClimbLevel_collision_len {H : Type} (combine : Nat → Nat → H → H → H) (leafFn : Nat → H)
-    (lvl : Nat) :
+    (lvl bound : Nat) :
     ∀ (n : Nat) (cur : List (Nat × H)), cur.length ≤ n →
       ∀ (sibs : List H) (ps : List (Nat × H)) (remSibs : List H),
         octopusClimbLevel (combine (lvl + 1)) cur sibs = some (ps, remSibs) →
+        (∀ xv ∈ cur, xv.1 < 2 * bound) →
         (∀ pv ∈ ps, pv.2 = treeNodeAt combine leafFn (lvl + 1) pv.1) →
         (∀ xv ∈ cur, xv.2 = treeNodeAt combine leafFn lvl xv.1) ∨
         ∃ p L₁ R₁,
+          p < bound ∧
           (L₁ ≠ treeNodeAt combine leafFn lvl (2 * p) ∨
            R₁ ≠ treeNodeAt combine leafFn lvl (2 * p + 1)) ∧
           combine (lvl + 1) p L₁ R₁ =
@@ -583,16 +668,17 @@ private theorem octopusClimbLevel_collision_len {H : Type} (combine : Nat → Na
   intro n
   induction n with
   | zero =>
-    intro cur hlen _ _ _ _ _
+    intro cur hlen _ _ _ _ _ _
     cases cur with
     | nil => left; intro _ h; cases h
     | cons _ _ => simp at hlen
   | succ n ih =>
-    intro cur hlen sibs ps remSibs hclimb hall
+    intro cur hlen sibs ps remSibs hclimb hb hall
     cases cur with
     | nil => left; intro _ h; cases h
     | cons head rest =>
       rcases head with ⟨x, vx⟩
+      have hxBound : x < 2 * bound := hb (x, vx) (by simp)
       cases rest with
       | nil =>
         cases sibs with
@@ -612,11 +698,11 @@ private theorem octopusClimbLevel_collision_len {H : Type} (combine : Nat → Na
             · rw [ite_eq_left heven] at hp
               have h2x : 2 * (x / 2) = x := by omega
               rw [← h2x] at hx
-              exact ⟨x / 2, vx, sib, Or.inl hx, hp⟩
+              exact ⟨x / 2, vx, sib, by omega, Or.inl hx, hp⟩
             · rw [ite_eq_right heven] at hp
               have h2x1 : 2 * (x / 2) + 1 = x := by omega
               rw [← h2x1] at hx
-              exact ⟨x / 2, sib, vx, Or.inr hx, hp⟩
+              exact ⟨x / 2, sib, vx, by omega, Or.inr hx, hp⟩
       | cons head2 ys =>
         rcases head2 with ⟨y, vy⟩
         simp only [octopusClimbLevel] at hclimb
@@ -631,7 +717,7 @@ private theorem octopusClimbLevel_collision_len {H : Type} (combine : Nat → Na
             rcases hclimb with ⟨rfl, _⟩
             have hp0 := hall (x / 2, combine (lvl + 1) (x / 2) vx vy) (by simp)
             dsimp only at hp0
-            have htail := ih ys (by simp at hlen; omega) sibs ps' rSibs hrec (fun pv hpv => hall pv (by simp [hpv]))
+            have htail := ih ys (by simp at hlen; omega) sibs ps' rSibs hrec (fun xv h => hb xv (by simp [h])) (fun pv hpv => hall pv (by simp [hpv]))
             by_cases hxy : vx = treeNodeAt combine leafFn lvl x ∧ vy = treeNodeAt combine leafFn lvl y
             · rcases htail with hok | hcol
               · left
@@ -650,7 +736,7 @@ private theorem octopusClimbLevel_collision_len {H : Type} (combine : Nat → Na
                 by_cases hx : vx = treeNodeAt combine leafFn lvl x
                 · right; intro hy; apply hxy; exact ⟨hx, by rw [hpair.2]; exact hy⟩
                 · exact Or.inl hx
-              exact ⟨x / 2, vx, vy, hdiff, hp0⟩
+              exact ⟨x / 2, vx, vy, by omega, hdiff, hp0⟩
         · rw [ite_eq_right hpair] at hclimb
           cases sibs with
           | nil => cases hclimb
@@ -665,7 +751,7 @@ private theorem octopusClimbLevel_collision_len {H : Type} (combine : Nat → Na
               rcases hclimb with ⟨rfl, _⟩
               have hp0 := hall (x / 2, if x % 2 = 0 then combine (lvl + 1) (x / 2) vx sib else combine (lvl + 1) (x / 2) sib vx) (by simp)
               dsimp only at hp0
-              have htail := ih ((y, vy) :: ys) (by simp at hlen; omega) restSibs ps' rSibs hrec (fun pv hpv => hall pv (by simp [hpv]))
+              have htail := ih ((y, vy) :: ys) (by simp at hlen; omega) restSibs ps' rSibs hrec (fun xv h => hb xv (by simp [h])) (fun pv hpv => hall pv (by simp [hpv]))
               by_cases hx : vx = treeNodeAt combine leafFn lvl x
               · rcases htail with hok | hcol
                 · left
@@ -680,26 +766,27 @@ private theorem octopusClimbLevel_collision_len {H : Type} (combine : Nat → Na
                 · rw [ite_eq_left heven] at hp0
                   have h2x : 2 * (x / 2) = x := by omega
                   rw [← h2x] at hx
-                  exact ⟨x / 2, vx, sib, Or.inl hx, hp0⟩
+                  exact ⟨x / 2, vx, sib, by omega, Or.inl hx, hp0⟩
                 · rw [ite_eq_right heven] at hp0
                   have h2x1 : 2 * (x / 2) + 1 = x := by omega
                   rw [← h2x1] at hx
-                  exact ⟨x / 2, sib, vx, Or.inr hx, hp0⟩
+                  exact ⟨x / 2, sib, vx, by omega, Or.inr hx, hp0⟩
 
 /-- **Target-Bound Constructive Multi-Level Octopus Forgery Collision Extractor (`SPEC.md §10.2`):**
-    If climbing `rem` levels from `cur` yields honest nodes at level `lvl + rem`, then EITHER
-    every input `(x, vx) ∈ cur` matches `treeNodeAt combine leafFn lvl x`,
-    OR there is an explicit `level ∈ [lvl + 1, lvl + rem]` and forged child pair `(L₁, R₁)`
-    distinct from the EXACT honest child pair `(treeNodeAt ... (level - 1) (2 * p), treeNodeAt ... (level - 1) (2 * p + 1))`
-    colliding onto `treeNodeAt ... level p`! -/
+    If climbing `rem` levels from `cur` (all indices `< 2^rem`) yields honest nodes at level `lvl + rem`,
+    then EITHER every input `(x, vx) ∈ cur` matches `treeNodeAt combine leafFn lvl x`,
+    OR there is an explicit physically bounded `level ∈ [lvl + 1, lvl + rem]` and `p < 2^(lvl + rem - level)`
+    with forged child pair `(L₁, R₁)` distinct from the EXACT honest child pair colliding onto `treeNodeAt ... level p`! -/
 theorem octopus_forgery_collision_aux {H : Type} (combine : Nat → Nat → H → H → H) (leafFn : Nat → H)
     (lvl rem : Nat) :
     ∀ (cur : List (Nat × H)) (sibs : List H) (top : List (Nat × H)) (remSibs : List H),
       octopusClimbAux combine lvl rem cur sibs = some (top, remSibs) →
+      (∀ xv ∈ cur, xv.1 < 2 ^ rem) →
       (∀ pv ∈ top, pv.2 = treeNodeAt combine leafFn (lvl + rem) pv.1) →
       (∀ xv ∈ cur, xv.2 = treeNodeAt combine leafFn lvl xv.1) ∨
       ∃ level p L₁ R₁,
         lvl + 1 ≤ level ∧ level ≤ lvl + rem ∧
+        p < 2 ^ (lvl + rem - level) ∧
         (L₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p) ∨
          R₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p + 1)) ∧
         combine level p L₁ R₁ =
@@ -707,41 +794,50 @@ theorem octopus_forgery_collision_aux {H : Type} (combine : Nat → Nat → H �
                           (treeNodeAt combine leafFn (level - 1) (2 * p + 1)) := by
   induction rem generalizing lvl with
   | zero =>
-    intro cur sibs top remSibs hclimb hall
+    intro cur sibs top remSibs hclimb _ hall
     simp only [octopusClimbAux, Option.some.injEq, Prod.mk.injEq] at hclimb
     rcases hclimb with ⟨rfl, _⟩
     left; simpa using hall
   | succ rem ih =>
-    intro cur sibs top remSibs hclimb hall
+    intro cur sibs top remSibs hclimb hcur hall
     simp only [octopusClimbAux] at hclimb
     cases h1 : octopusClimbLevel (combine (lvl + 1)) cur sibs with
     | none => rw [h1] at hclimb; cases hclimb
     | some mid =>
       rcases mid with ⟨ps, rSibs⟩
       rw [h1] at hclimb
+      have hcur2 : ∀ xv ∈ cur, xv.1 < 2 * 2 ^ rem := by
+        intro xv h; have := hcur xv h; rw [Nat.pow_succ] at this; omega
+      have hpsBound : ∀ pv ∈ ps, pv.1 < 2 ^ rem :=
+        octopusClimbLevel_bound_len (combine (lvl + 1)) (2 ^ rem) cur.length cur (Nat.le_refl _) sibs ps rSibs h1 hcur2
       have hadd : lvl + 1 + rem = lvl + (rem + 1) := by omega
-      have hmid := ih (lvl + 1) ps rSibs top remSibs hclimb (by rw [hadd]; exact hall)
-      rcases hmid with hps_ok | ⟨level, p, L₁, R₁, h1l, h2l, hdiff, hcol⟩
-      · have hcur := octopusClimbLevel_collision_len combine leafFn lvl cur.length cur (Nat.le_refl _) sibs ps rSibs h1 hps_ok
-        rcases hcur with hok | ⟨p, L₁, R₁, hdiff, hcol⟩
+      have hmid := ih (lvl + 1) ps rSibs top remSibs hclimb hpsBound (by rw [hadd]; exact hall)
+      rcases hmid with hps_ok | ⟨level, p, L₁, R₁, h1l, h2l, hp, hdiff, hcol⟩
+      · have hcurRes := octopusClimbLevel_collision_len combine leafFn lvl (2 ^ rem) cur.length cur (Nat.le_refl _) sibs ps rSibs h1 hcur2 hps_ok
+        rcases hcurRes with hok | ⟨p, L₁, R₁, hp, hdiff, hcol⟩
         · exact Or.inl hok
-        · exact Or.inr ⟨lvl + 1, p, L₁, R₁, Nat.le_refl _, by omega, hdiff, hcol⟩
-      · exact Or.inr ⟨level, p, L₁, R₁, by omega, by omega, hdiff, hcol⟩
+        · have hsub : lvl + (rem + 1) - (lvl + 1) = rem := by omega
+          exact Or.inr ⟨lvl + 1, p, L₁, R₁, Nat.le_refl _, by omega, by rw [hsub]; exact hp, hdiff, hcol⟩
+      · have hsub : lvl + 1 + rem - level = lvl + (rem + 1) - level := by omega
+        exact Or.inr ⟨level, p, L₁, R₁, by omega, by omega, by rwa [hsub] at hp, hdiff, hcol⟩
 
-/-- **Target-Bound Top-Level Octopus Forgery Collision Theorem (`SPEC.md §10.2`).** -/
+/-- **Target-Bound Top-Level Octopus Forgery Collision Theorem (`SPEC.md §10.2`)**
+    with explicit physical coordinate bound `p < 2^(h - level)`. -/
 theorem octopus_forgery_collision {H : Type} (combine : Nat → Nat → H → H → H) (leafFn : Nat → H)
     (h : Nat) (cur : List (Nat × H)) (sibs : List H) (remSibs : List H)
+    (hcur : ∀ xv ∈ cur, xv.1 < 2 ^ h)
     (hclimb : octopusClimbAux combine 0 h cur sibs = some ([(0, treeNodeAt combine leafFn h 0)], remSibs)) :
     (∀ xv ∈ cur, xv.2 = leafFn xv.1) ∨
     ∃ level p L₁ R₁,
       1 ≤ level ∧ level ≤ h ∧
+      p < 2 ^ (h - level) ∧
       (L₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p) ∨
        R₁ ≠ treeNodeAt combine leafFn (level - 1) (2 * p + 1)) ∧
       combine level p L₁ R₁ =
         combine level p (treeNodeAt combine leafFn (level - 1) (2 * p))
                         (treeNodeAt combine leafFn (level - 1) (2 * p + 1)) := by
   have hres := octopus_forgery_collision_aux combine leafFn 0 h cur sibs
-    [(0, treeNodeAt combine leafFn h 0)] remSibs hclimb
+    [(0, treeNodeAt combine leafFn h 0)] remSibs hclimb hcur
     (by intro pv hpv; simp only [List.mem_singleton] at hpv; subst hpv; simp)
   simpa [treeNodeAt] using hres
 
@@ -908,5 +1004,115 @@ theorem octopusClimb_exactSibs_le {H : Type} (combine : Nat → Nat → H → H 
     exactOctopusSibs rem (cur.map Prod.fst) ≤ sibs.length := by
   have heq := octopusClimbAux_sibs_consumed combine lvl rem cur sibs top remSibs hcl
   omega
+
+/-- Strictly-increasing preservation, nonemptiness, and bound halving for `octopusExtractLevel`. -/
+private theorem octopusExtractLevel_props {H : Type} (nodeAt : Nat → H) (bound : Nat) :
+    ∀ (n : Nat) (cur : List Nat), cur.length ≤ n →
+      cur ≠ [] →
+      cur.Pairwise (· < ·) →
+      (∀ x ∈ cur, x < 2 * bound) →
+      let ps := (octopusExtractLevel nodeAt cur).1
+      ps ≠ [] ∧ ps.Pairwise (· < ·) ∧ (∀ p ∈ ps, p < bound) ∧
+      (∀ m, (∀ x ∈ cur, m ≤ x) → ∀ p ∈ ps, m / 2 ≤ p) := by
+  intro n
+  induction n with
+  | zero =>
+    intro cur hlen hne _ _
+    cases cur with
+    | nil => exact absurd rfl hne
+    | cons _ _ => simp at hlen
+  | succ n ih =>
+    intro cur hlen hne hpw hb
+    cases cur with
+    | nil => exact absurd rfl hne
+    | cons x rest =>
+      cases rest with
+      | nil =>
+        simp only [octopusExtractLevel]
+        refine ⟨by simp, by simp, ?_, ?_⟩
+        · intro p hp; simp at hp; subst hp; have := hb x (by simp); omega
+        · intro m hm p hp; simp at hp; subst hp; have := hm x (by simp); omega
+      | cons y ys =>
+        have hxy : x < y := (List.pairwise_cons.mp hpw).1 y (by simp)
+        have hpw_y : (y :: ys).Pairwise (· < ·) := (List.pairwise_cons.mp hpw).2
+        have hxB : x < 2 * bound := hb x (by simp)
+        simp only [octopusExtractLevel]
+        by_cases hpair : x % 2 = 0 ∧ y = x + 1
+        · rw [ite_eq_left hpair]
+          cases ys with
+          | nil =>
+            simp only [octopusExtractLevel]
+            refine ⟨by simp, by simp, ?_, ?_⟩
+            · intro p hp; simp at hp; subst hp; omega
+            · intro m hm p hp; simp at hp; subst hp; have := hm x (by simp); omega
+          | cons z zs =>
+            have hpw_z : (z :: zs).Pairwise (· < ·) := (List.pairwise_cons.mp hpw_y).2
+            have hyz : ∀ w ∈ z :: zs, y < w := (List.pairwise_cons.mp hpw_y).1
+            have hrec := ih (z :: zs) (by simp only [List.length_cons] at hlen ⊢; omega) (by simp) hpw_z (fun w hw => hb w (by simp [hw]))
+            dsimp only at hrec ⊢
+            refine ⟨by simp, List.pairwise_cons.mpr ⟨?_, hrec.2.1⟩, ?_, ?_⟩
+            · intro p hp
+              have hge : (x + 2) / 2 ≤ p := hrec.2.2.2 (x + 2) (fun w hw => by have := hyz w hw; omega) p hp
+              omega
+            · intro p hp
+              simp only [List.mem_cons] at hp
+              rcases hp with rfl | hp'
+              · omega
+              · exact hrec.2.2.1 p hp'
+            · intro m hm p hp
+              simp only [List.mem_cons] at hp
+              rcases hp with rfl | hp'
+              · have := hm x (by simp); omega
+              · exact hrec.2.2.2 m (fun w hw => hm w (by simp [hw])) p hp'
+        · rw [ite_eq_right hpair]
+          have hrec := ih (y :: ys) (by simp only [List.length_cons] at hlen ⊢; omega) (by simp) hpw_y (fun w hw => hb w (by simp [hw]))
+          dsimp only at hrec ⊢
+          refine ⟨by simp, List.pairwise_cons.mpr ⟨?_, hrec.2.1⟩, ?_, ?_⟩
+          · intro p hp
+            have hge : y / 2 ≤ p := hrec.2.2.2 y (fun w hw => by
+              simp only [List.mem_cons] at hw
+              rcases hw with rfl | hw'
+              · exact Nat.le_refl _
+              · exact Nat.le_of_lt ((List.pairwise_cons.mp hpw_y).1 w hw')) p hp
+            omega
+          · intro p hp
+            simp only [List.mem_cons] at hp
+            rcases hp with rfl | hp'
+            · omega
+            · exact hrec.2.2.1 p hp'
+          · intro m hm p hp
+            simp only [List.mem_cons] at hp
+            rcases hp with rfl | hp'
+            · have := hm x (by simp); omega
+            · exact hrec.2.2.2 m (fun w hw => hm w (by simp [hw])) p hp'
+
+/-- **Unconditional Octopus Root-Collapse Theorem (secret-independent):**
+    For ANY nonempty strictly ascending list of leaf indices `< 2^rem`, climbing `rem` levels
+    in `octopusExtractAux` ALWAYS collapses the index list to `[0]`, regardless of `combine` or `leafFn`. -/
+theorem octopusExtractAux_fst_eq_zero {H : Type} (combine : Nat → Nat → H → H → H) (leafFn : Nat → H)
+    (lvl rem : Nat) :
+    ∀ (leaves : List Nat), leaves ≠ [] → leaves.Pairwise (· < ·) → (∀ x ∈ leaves, x < 2 ^ rem) →
+      (octopusExtractAux combine leafFn lvl rem leaves).1 = [0] := by
+  induction rem generalizing lvl with
+  | zero =>
+    intro leaves hne hpw hb
+    simp only [octopusExtractAux]
+    cases leaves with
+    | nil => exact absurd rfl hne
+    | cons x xs =>
+      have hx0 : x = 0 := by have := hb x (by simp); simp at this; omega
+      cases xs with
+      | nil => subst hx0; rfl
+      | cons y ys =>
+        have hxy : x < y := (List.pairwise_cons.mp hpw).1 y (by simp)
+        have hy0 : y = 0 := by have := hb y (by simp); simp at this; omega
+        omega
+  | succ rem ih =>
+    intro leaves hne hpw hb
+    simp only [octopusExtractAux]
+    have hb2 : ∀ x ∈ leaves, x < 2 * 2 ^ rem := by
+      intro x hx; have := hb x hx; rw [Nat.pow_succ] at this; omega
+    have hprops := octopusExtractLevel_props (treeNodeAt combine leafFn lvl) (2 ^ rem) leaves.length leaves (Nat.le_refl _) hne hpw hb2
+    exact ih (lvl + 1) (octopusExtractLevel (treeNodeAt combine leafFn lvl) leaves).1 hprops.1 hprops.2.1 hprops.2.2.1
 
 end Blincs
