@@ -1535,39 +1535,41 @@ fn independent_uncapped_r2(p1: f64, p2: f64, total_all: u128) -> f64 {
 
 /// Rigorous 8-state Markov fixed-point certification (scale 2^96, zero floating-point reliance)
 /// proving the exact discrete 99th percentile of sum_{i=1}^6 Geom(p_wots) + Geom(alpha * p_cap)
-/// is `t = 75,533`: `CDF(75,532) < 0.99 <= CDF(75,533)`.
-fn verify_discrete_grind_p99(total_f: u128, total_all: u128) {
-    // 1. Exact BigUint proof that 1 - alpha < 2^-72 for 18 draws of 9 distinct leaves in [0..2048):
-    let mut dp = vec![BigUint::zero(); K + 1];
-    dp[0] = BigUint::from_u64(1);
-    for _ in 0..18 {
-        let mut ndp = vec![BigUint::zero(); K + 1];
-        for c in 0..K {
-            ndp[c] = ndp[c].add(&dp[c].mul_u64(c as u64));
-            ndp[c + 1] = ndp[c + 1].add(&dp[c].mul_u64((L - c) as u64));
-        }
-        ndp[K] = ndp[K].add(&dp[K].mul_u64(L as u64));
-        dp = ndp;
-    }
-    let denom_alpha = BigUint::from_u64(1).shl_bits(18 * H); // 2048^18 = 2^198
-    let fail_alpha = denom_alpha.sub(&dp[K]);
-    assert!(fail_alpha.shl_bits(72).cmp_val(&denom_alpha) == std::cmp::Ordering::Less);
+/// Exact integer Markov-chain proof of BLINCS-48-X Draft 0.6.0 discrete grinding p99 (`t = 87,378`):
+///   - `WOTS+C(n = 21, w = 64, z = 2, S = 823)`: `p_wots = |L_823(21, 64)| / 2^128`
+///   - Single-digest `FEW_SELECT`: `p_sel = (9! * |F| * LIMIT) / 2^203` (exact power-of-two denominator!)
+/// Proves in scale-2^96 integer interval arithmetic that `CDF(87,377) < 99/100 <= CDF(87,378)`.
+fn verify_discrete_grind_p99(total_f: u128, _total_all: u128) {
+    // 1. Exact BigUint derivation of p_sel = (9! * |F| * UPORS_CODE_LIMIT) / 2^(9*11 + 104 = 203):
+    //    Since P(9 distinct) = 9! * C(2048, 9) / 2^99 and p_cap = |F| / C(2048, 9), C(2048, 9) cancels!
+    const FACT_9: u64 = 362_880;
+    const UPORS_CODE_MOD: u128 = 150_207_149_435_418_497_253_376; // 376^9
+    const UPORS_CODE_LIMIT: u128 = 20_282_409_502_918_992_291_702_492_889_088; // floor(2^104 / 376^9) * 376^9
+    assert_eq!(UPORS_CODE_MOD, 376u128.pow(9));
+    assert_eq!(UPORS_CODE_LIMIT, ((1u128 << 104) / UPORS_CODE_MOD) * UPORS_CODE_MOD);
 
-    // 2. Exact u128 scale-2^96 brackets [p_lo, p_hi] for p_wots and [a_lo, a_hi] for alpha * p_cap:
-    const WOTS_N_VALID: u128 = 83_261_328_062_314_682_436_358_950_675_433_803;
+    // 2. Exact u128 scale-2^96 brackets [p_lo, p_hi] for p_wots and [a_lo, a_hi] for p_sel:
+    const WOTS_N_VALID: u128 = 65_868_772_542_465_275_835_144_922_687_451_616; // |L_823(21, 64)|
     let p_lo = WOTS_N_VALID >> 32; // exact floor(p_wots * 2^96)
     let p_hi = p_lo + 1;
-    // floor(|F| * 2^96 / C(2048, 9)) via binary search in BigUint (a < 2^-13 => fits in u128 < 2^83):
-    let target = BigUint::from_u128(total_f).shl_bits(96);
-    let den_all = BigUint::from_u128(total_all);
+
+    // p_sel * 2^96 = (9! * |F| * UPORS_CODE_LIMIT) / 2^107 (exact bit-shift in BigUint!):
+    let num = BigUint::from_u128(total_f)
+        .mul_u64(FACT_9)
+        .mul(&BigUint::from_u128(UPORS_CODE_LIMIT));
+    // Extract exact floor(num / 2^107) via binary search (a < 2^-13 => fits in u128 < 2^83):
     let mut lo = 0u128;
     let mut hi = 1u128 << 84;
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
-        if den_all.mul(&BigUint::from_u128(mid)).cmp_val(&target) != std::cmp::Ordering::Greater { lo = mid; } else { hi = mid; }
+        if BigUint::from_u128(mid).shl_bits(107).cmp_val(&num) != std::cmp::Ordering::Greater {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
     }
-    let a_lo = lo - (lo >> 71) - 1; // strictly <= alpha * p_cap * 2^96 since 1 - alpha < 2^-72
-    let a_hi = lo + 1;              // strictly >= alpha * p_cap * 2^96
+    let a_lo = lo;     // exact floor(p_sel * 2^96)
+    let a_hi = lo + 1; // strictly >= p_sel * 2^96
 
     // Multiply two scale-2^96 u128 values (< 2^96) and return floor((x * y) / 2^96):
     fn mul_q96_floor(x: u128, y: u128) -> u128 {
@@ -1584,10 +1586,10 @@ fn verify_discrete_grind_p99(total_f: u128, total_all: u128) {
     const ONE: u128 = 1u128 << 96;
     let mut s_lo = [0u128; 8]; s_lo[0] = ONE;
     let mut s_hi = [0u128; 8]; s_hi[0] = ONE;
-    let mut cdf_hi_75532 = 0u128;
-    let mut cdf_lo_75533 = 0u128;
+    let mut cdf_hi_87377 = 0u128;
+    let mut cdf_lo_87378 = 0u128;
 
-    for t in 1..=75_533u128 {
+    for t in 1..=87_378u128 {
         // Lower bound chain: floor every advance and ceil-sub every stay so total mass can only drop
         // and each state's upward transition rate is <= exact rate => s_lo[7] / 2^96 <= true CDF(t)!
         let mut n_lo = [0u128; 8];
@@ -1614,17 +1616,17 @@ fn verify_discrete_grind_p99(total_f: u128, total_all: u128) {
         }
         s_hi = n_hi;
 
-        if t == 75_532 { cdf_hi_75532 = s_hi[7]; }
-        if t == 75_533 { cdf_lo_75533 = s_lo[7]; }
+        if t == 87_377 { cdf_hi_87377 = s_hi[7]; }
+        if t == 87_378 { cdf_lo_87378 = s_lo[7]; }
     }
     // Exact integer comparison against 99 / 100 (multiply by 100 in BigUint to avoid u128 overflow):
     let thr99 = BigUint::from_u64(99).shl_bits(96);
-    assert!(BigUint::from_u128(cdf_hi_75532).mul_u64(100).cmp_val(&thr99) == std::cmp::Ordering::Less,
-        "discrete p99 upper bound at 75532 >= 0.99!");
-    assert!(BigUint::from_u128(cdf_lo_75533).mul_u64(100).cmp_val(&thr99) != std::cmp::Ordering::Less,
-        "discrete p99 lower bound at 75533 < 0.99!");
-    println!("[CERTIFIED] Exact discrete grinding p99 = 75,533 proved in scale-2^96 integer Markov arithmetic: exact integer assertions verify CDF(75532) < 99/100 <= CDF(75533) (brackets approx {:.8} / {:.8}).",
-        (cdf_hi_75532 as f64) / (ONE as f64), (cdf_lo_75533 as f64) / (ONE as f64));
+    assert!(BigUint::from_u128(cdf_hi_87377).mul_u64(100).cmp_val(&thr99) == std::cmp::Ordering::Less,
+        "discrete p99 upper bound at 87377 >= 0.99!");
+    assert!(BigUint::from_u128(cdf_lo_87378).mul_u64(100).cmp_val(&thr99) != std::cmp::Ordering::Less,
+        "discrete p99 lower bound at 87378 < 0.99!");
+    println!("[CERTIFIED] Exact discrete grinding p99 = 87,378 proved in scale-2^96 integer Markov arithmetic: exact integer assertions verify CDF(87377) < 99/100 <= CDF(87378) (brackets approx {:.8} / {:.8}).",
+        (cdf_hi_87377 as f64) / (ONE as f64), (cdf_lo_87378 as f64) / (ONE as f64));
 }
 
 /// Exact archived 448-bit signed global accumulators `S_1 .. S_44` from the exhaustive

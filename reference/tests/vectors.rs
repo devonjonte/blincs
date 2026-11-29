@@ -56,12 +56,11 @@ fn wots_c_decode_bounds_and_antichain_hold() {
         out[..16].copy_from_slice(&lo.to_le_bytes());
         out
     };
-    // Valid vector summing to 679 (11 * 32 + 9 * 33 + 1 * 30 = 352 + 297 + 30 = 679)
-    let mut v1 = [32usize; WOTS_N];
-    for x in &mut v1[11..20] {
-        *x = 33;
+    // Valid vector summing to 823 (4 * 40 + 17 * 39 = 160 + 663 = 823)
+    let mut v1 = [39usize; WOTS_N];
+    for x in &mut v1[..4] {
+        *x = 40;
     }
-    v1[20] = 30;
     assert_eq!(v1.iter().sum::<usize>(), WOTS_SUM);
     let d1 = pack(0, v1);
     assert_eq!(decode_wots_c(&d1), Some(v1));
@@ -74,12 +73,12 @@ fn wots_c_decode_bounds_and_antichain_hold() {
     let mut v_bad_sum = v1;
     v_bad_sum[0] += 1;
     assert_eq!(decode_wots_c(&pack(0, v_bad_sum)), None);
-    // Out-of-range 6-bit digit (>= 60) must reject even if sum == 679.
-    let mut v_bad_digit = v1;
-    v_bad_digit[0] = 60;
-    v_bad_digit[1] -= 28;
-    assert_eq!(v_bad_digit.iter().sum::<usize>(), WOTS_SUM);
-    assert_eq!(decode_wots_c(&pack(0, v_bad_digit)), None);
+    // Max 6-bit digit 63 is valid when sum == 823 (`w = 64 = 2^6`, zero range check).
+    let mut v_max_digit = v1;
+    v_max_digit[0] = 63;
+    v_max_digit[1] -= 23;
+    assert_eq!(v_max_digit.iter().sum::<usize>(), WOTS_SUM);
+    assert_eq!(decode_wots_c(&pack(0, v_max_digit)), Some(v_max_digit));
 
     // Distinct valid vectors form a strict antichain.
     let mut v2 = v1;
@@ -101,7 +100,7 @@ fn matches_canonical_reference_vector_byte_for_byte() {
 
     let signet = Signet::from_seed(&seed);
     let expected_id: [u8; 32] =
-        decode_hex("7ee7fe20dac820b17625cad3a38a8af696a69a74992f01a7c9ed3680699d2c5c")
+        decode_hex("270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9")
             .try_into()
             .unwrap();
     assert_eq!(signet.id(), SignetId(expected_id));
@@ -111,7 +110,7 @@ fn matches_canonical_reference_vector_byte_for_byte() {
     assert_eq!(&imp, expected);
     assert_eq!(
         hash(&imp).as_bytes(),
-        decode_hex("cefb8846c95ff890a8e7cb1a51a2d2c2032c3f0de9e57fef8fc3d7943723ac22").as_slice()
+        decode_hex("2f5f1fa960fda04e711f4e4043a1a9043ab925e63132c6f302cac4fe8fbc8937").as_slice()
     );
 
     assert!(signet.id().verify(ctx, msg, &imp));
@@ -200,16 +199,17 @@ fn matches_all_four_edge_vectors_byte_for_byte() {
             "edge vector {expected_name} failed verify"
         );
 
-        // Verify canonical trailing zero-padding check on `one-byte-zero` (sibs = 44 / 45).
-        if *expected_name == "one-byte-zero" {
-            let last_pad_byte = 32 + UPORS_LEN - 1;
-            assert_eq!(got[last_pad_byte], 0);
-            let mut bad_pad = got;
-            bad_pad[last_pad_byte] = 1;
-            assert!(
-                !signet.id().verify(&ctx, msg, &bad_pad),
-                "accepted non-zero Octopus trailing padding"
-            );
+        // Verify canonical trailing zero-padding check on `empty` (sibs = 42 / 45 -> 48 B trailing zeros).
+        if *expected_name == "empty" {
+            for pad_off in [32 + UPORS_LEN - 48, 32 + UPORS_LEN - 1] {
+                assert_eq!(got[pad_off], 0);
+                let mut bad_pad = got;
+                bad_pad[pad_off] = 1;
+                assert!(
+                    !signet.id().verify(&ctx, msg, &bad_pad),
+                    "accepted non-zero Octopus trailing padding at {pad_off}"
+                );
+            }
         }
     }
 }

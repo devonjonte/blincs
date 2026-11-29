@@ -652,47 +652,21 @@ theorem sliceCount_eq_spernerIE (w : Nat) (hw : 0 < w) :
     omega
 
 /-- **Exact `WOTS+C` Slice Cardinality Theorem (directly on `sliceCount`, ZERO gap!):**
-    `sliceCount 60 21 679 = 83,261,328,062,314,682,436,358,950,675,433,803`. -/
+    `sliceCount 64 21 823 = 65,868,772,542,465,275,835,144,922,687,451,616`. -/
 theorem wots_sperner_cardinality :
-    sliceCount WOTS_W WOTS_N WOTS_SUM = 83261328062314682436358950675433803 := by
+    sliceCount WOTS_W WOTS_N WOTS_SUM = 65868772542465275835144922687451616 := by
   have h1 : (sliceCount WOTS_W WOTS_N WOTS_SUM : Int) = spernerIEInt WOTS_W WOTS_N WOTS_SUM :=
     sliceCount_eq_spernerIE WOTS_W (by decide) 20 WOTS_SUM
   rw [← spernerIEFast_eq_spernerIEInt] at h1
-  have h2 : spernerIEFast WOTS_W WOTS_N WOTS_SUM = (83261328062314682436358950675433803 : Int) := by
+  have h2 : spernerIEFast WOTS_W WOTS_N WOTS_SUM = (65868772542465275835144922687451616 : Int) := by
     decide
   rw [h2] at h1
   exact Int.ofNat.inj h1
 
-/-- Exact `WOTS+C` slice cardinality strictly exceeds `2^116` (directly on `sliceCount 60 21 679`!). -/
-theorem wots_sperner_gt_pow116 :
-    2 ^ 116 < sliceCount WOTS_W WOTS_N WOTS_SUM := by
+/-- Exact `WOTS+C` slice cardinality strictly exceeds `2^115` (directly on `sliceCount 64 21 823`!). -/
+theorem wots_sperner_gt_pow115 :
+    2 ^ 115 < sliceCount WOTS_W WOTS_N WOTS_SUM := by
   rw [wots_sperner_cardinality]
-  decide
-
-/-- Maximality check directly on `sliceCount 60 21 680`: `S = 680` falls below `2^116`, proving `S = 679` maximizes verify savings! -/
-theorem wots_s680_lt_pow116 :
-    sliceCount 60 21 680 < 2 ^ 116 := by
-  have h1 : (sliceCount 60 21 680 : Int) = spernerIEInt 60 21 680 :=
-    sliceCount_eq_spernerIE 60 (by decide) 20 680
-  rw [← spernerIEFast_eq_spernerIEInt] at h1
-  have h2 : spernerIEFast 60 21 680 = (82490137385725853714173226230584645 : Int) := by
-    decide
-  rw [h2] at h1
-  have hnat : sliceCount 60 21 680 = 82490137385725853714173226230584645 := Int.ofNat.inj h1
-  rw [hnat]
-  decide
-
-/-- Sanity cross-check directly on `sliceCount 59 21 609`: `w = 59` falls strictly below `2^116`, proving `w = 60` is minimal! -/
-theorem wots_w59_lt_pow116 :
-    sliceCount 59 21 609 < 2 ^ 116 := by
-  have h1 : (sliceCount 59 21 609 : Int) = spernerIEInt 59 21 609 :=
-    sliceCount_eq_spernerIE 59 (by decide) 20 609
-  rw [← spernerIEFast_eq_spernerIEInt] at h1
-  have h2 : spernerIEFast 59 21 609 = (78228963735388386547011922577368349 : Int) := by
-    decide
-  rw [h2] at h1
-  have hnat : sliceCount 59 21 609 = 78228963735388386547011922577368349 := Int.ofNat.inj h1
-  rw [hnat]
   decide
 
 /-- Declarative recursive digit finder for lexicographic slice unranking (`SPEC.md §11.1`). -/

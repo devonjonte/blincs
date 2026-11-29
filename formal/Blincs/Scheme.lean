@@ -208,9 +208,9 @@ def fewSelectDigest (H : HashOracle) (K_pub : Bytes 32) (D_seed : Bytes 32) (ctr
   let twk : Tweak := ⟨.fewSelect, uporsLayerByte, 0, by decide, 0, 0, 0⟩
   H.keyed K_pub (encodeTweak twk ++ D_seed.toList ++ encodeLE ctrFt.toNat 4)
 
-/-- 48-bit hypertree leaf address `bits 198..246` of `D_sel` (`SPEC.md §8.1`). -/
+/-- 48-bit hypertree leaf address `bytes 13..19` (`bits 104..152`) of `D_sel` (`SPEC.md §8.1`). -/
 def extractLeafAddr (D_sel : Bytes 32) : Nat :=
-  readBits D_sel (UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT) HYPER_BITS
+  readBits D_sel 104 HYPER_BITS
 
 theorem extractLeafAddr_lt (D_sel : Bytes 32) : extractLeafAddr D_sel < 2 ^ HYPER_BITS :=
   Nat.mod_lt _ (by decide)
@@ -287,18 +287,16 @@ private theorem insertSortedDedup_strictlySorted (x : Nat) :
           · rw [ite_eq_left h4] at hrec ⊢; exact ⟨hs.1, hrec⟩
           · rw [ite_eq_right h4] at hrec ⊢; exact ⟨hs.1, hrec⟩
 
-/-- Scan up to `UPORS_SELECT_MAX_DRAWS` (18) consecutive 11-bit draws from bits `0..198` of `D_sel`,
-    collecting the first `UPORS_K` (9) distinct leaves sorted strictly ascending (`SPEC.md §8.1`). -/
+/-- Scan exactly `UPORS_K` (9) consecutive 11-bit draws from bits `0..99` of `D_sel`,
+    returning `some leaves` sorted strictly ascending iff all 9 draws are distinct (`SPEC.md §8.1`). -/
 def extractUporsLeavesAux (D_sel : Bytes 32) : (i rem : Nat) → List Nat → Option (List Nat)
   | _, 0, acc => if acc.length = UPORS_K then some acc else none
   | i, rem + 1, acc =>
-    if acc.length = UPORS_K then some acc
-    else
-      let idx := readBits D_sel (i * UPORS_HEIGHT) UPORS_HEIGHT
-      extractUporsLeavesAux D_sel (i + 1) rem (insertSortedDedup idx acc)
+    let idx := readBits D_sel (i * UPORS_HEIGHT) UPORS_HEIGHT
+    extractUporsLeavesAux D_sel (i + 1) rem (insertSortedDedup idx acc)
 
 def extractUporsLeaves (D_sel : Bytes 32) : Option (List Nat) :=
-  extractUporsLeavesAux D_sel 0 UPORS_SELECT_MAX_DRAWS []
+  extractUporsLeavesAux D_sel 0 UPORS_K []
 
 private theorem extractUporsLeavesAux_spec (D_sel : Bytes 32) :
     ∀ (i rem : Nat) (acc leaves : List Nat),
@@ -312,73 +310,27 @@ private theorem extractUporsLeavesAux_spec (D_sel : Bytes 32) :
     · rw [ite_eq_right h] at heq; cases heq
   | i, rem + 1, acc, leaves, hs, heq => by
     unfold extractUporsLeavesAux at heq
-    by_cases h : acc.length = UPORS_K
-    · rw [ite_eq_left h] at heq; cases heq; exact ⟨h, hs⟩
-    · rw [ite_eq_right h] at heq
-      exact extractUporsLeavesAux_spec D_sel (i + 1) rem _ leaves (insertSortedDedup_strictlySorted _ hs) heq
+    exact extractUporsLeavesAux_spec D_sel (i + 1) rem _ leaves (insertSortedDedup_strictlySorted _ hs) heq
 
 theorem extractUporsLeaves_spec {D_sel : Bytes 32} {leaves : List Nat}
     (h : extractUporsLeaves D_sel = some leaves) :
     leaves.length = UPORS_K ∧ leaves.Nodup := by
-  have ⟨hlen, hsort⟩ := extractUporsLeavesAux_spec D_sel 0 UPORS_SELECT_MAX_DRAWS [] leaves trivial h
+  have ⟨hlen, hsort⟩ := extractUporsLeavesAux_spec D_sel 0 UPORS_K [] leaves trivial h
   exact ⟨hlen, strictlySorted_nodup hsort⟩
 
-/-- Declarative indexed-block rejection sampler for U-PORS codeword indices (`SPEC.md §8.2`, ZERO XOF):
-    extracts `28` consecutive 9-bit draws from one 32-byte `FEW_CODE` block, accepting `< 376`. -/
-def extractUporsCodesFromBlock (blk : Bytes 32) : (j : Nat) → List (Fin UPORS_C)
-  | 0 => []
-  | j + 1 =>
-    let rest := extractUporsCodesFromBlock blk j
-    let draw := readBits blk (j * 9) 9
-    if h : draw < UPORS_C then rest ++ [⟨draw, h⟩] else rest
+/-- Byte-aligned 104-bit little-endian integer `X` in `D_sel[19..32]` (`bits 152..256`, `SPEC.md §8.1`). -/
+def extractUporsX (D_sel : Bytes 32) : Nat :=
+  readBits D_sel 152 104
 
-/-- `FEW_CODE` block hash (`SPEC.md §§5, 8.2`):
-    `layer = 0x80`, `a = block_idx`, `b = 0`, data = `H_sel` (`48 B` total, chained from `FEW_SELECT`). -/
-def fewCodeBlock (H : HashOracle) (K_pub : Bytes 32) (D_sel : Bytes 32) (blkIdx : Nat) : Bytes 32 :=
-  let twk : Tweak := ⟨.fewCode, uporsLayerByte, 0, by decide, 0, UInt16.ofNat blkIdx, 0⟩
-  H.keyed K_pub (encodeTweak twk ++ D_sel.toList)
-
-/-- Bounded-block `FEW_CODE` extraction returning `Option (List (Fin UPORS_C))`:
-    scans up to `fuel` indexed blocks (`block_idx = 0, 1, ...`) chained from `D_sel` and returns `none`
-    (fail-closed) if fewer than `UPORS_K` (9) draws `< 376` are produced — NEVER defaulting to `0`! -/
-def extractUporsCodesAux (H : HashOracle) (K_pub : Bytes 32) (D_sel : Bytes 32) :
-    (fuel blockIdx : Nat) → List (Fin UPORS_C) → Option (List (Fin UPORS_C))
-  | 0, _, acc =>
-    if acc.length ≥ UPORS_K then some (acc.take UPORS_K) else none
-  | fuel + 1, blkIdx, acc =>
-    if acc.length ≥ UPORS_K then some (acc.take UPORS_K)
-    else
-      let blk := fewCodeBlock H K_pub D_sel blkIdx
-      let acc' := acc ++ extractUporsCodesFromBlock blk 28
-      extractUporsCodesAux H K_pub D_sel fuel (blkIdx + 1) acc'
-
-private theorem extractUporsCodesAux_length (H : HashOracle) (K_pub : Bytes 32) (D_sel : Bytes 32) :
-    ∀ (fuel blkIdx : Nat) (acc res : List (Fin UPORS_C)),
-      extractUporsCodesAux H K_pub D_sel fuel blkIdx acc = some res →
-      res.length = UPORS_K
-  | 0, _, acc, res, heq => by
-    unfold extractUporsCodesAux at heq
-    by_cases h : acc.length ≥ UPORS_K
-    · rw [ite_eq_left h] at heq; cases heq; simp; omega
-    · rw [ite_eq_right h] at heq; cases heq
-  | fuel + 1, blkIdx, acc, res, heq => by
-    unfold extractUporsCodesAux at heq
-    by_cases h : acc.length ≥ UPORS_K
-    · rw [ite_eq_left h] at heq; cases heq; simp; omega
-    · rw [ite_eq_right h] at heq
-      exact extractUporsCodesAux_length H K_pub D_sel fuel (blkIdx + 1) _ res heq
-
-/-- Extract the `9` U-PORS codeword indices (`Fin 376`) chained from `D_sel` over `u16` block index
-    space (`fuel = 65536`), failing closed (`none`) if `u16` block indices exhaust (`SPEC.md §8.2`). -/
-@[irreducible]
-def extractUporsCodes (H : HashOracle) (K_pub : Bytes 32) (D_sel : Bytes 32) :
-    Option (Fin UPORS_K → Fin UPORS_C) :=
-  match h : extractUporsCodesAux H K_pub D_sel 65536 0 [] with
-  | none => none
-  | some lst =>
-    have hlen : lst.length = UPORS_K :=
-      extractUporsCodesAux_length H K_pub D_sel 65536 0 [] lst h
-    some (fun j => lst[j.val]'(by omega))
+/-- Pure single-digest unbiased base-376 codeword extraction from `D_sel[19..32]` (`SPEC.md §8.1`):
+    rejects (`none`) iff `X ≥ floor(2^104 / 376^9) · 376^9`; otherwise expands `X mod 376^9` in base `376`.
+    Zero `FEW_CODE` oracle calls and zero XOF. -/
+def extractUporsCodes (D_sel : Bytes 32) : Option (Fin UPORS_K → Fin UPORS_C) :=
+  let x := extractUporsX D_sel
+  if x < UPORS_CODE_LIMIT then
+    let r := x % UPORS_CODE_MOD
+    some (fun j => ⟨(r / (UPORS_C ^ j.val)) % UPORS_C, Nat.mod_lt _ (by decide)⟩)
+  else none
 
 /-- Extracted Octopus sibling list for `leaves` in the height-11 U-PORS tree (`SPEC.md §10.2`). -/
 def uporsExtract (H : HashOracle) (K_sec K_pub : Bytes 32)
@@ -386,8 +338,9 @@ def uporsExtract (H : HashOracle) (K_sec K_pub : Bytes 32)
   octopusExtractAux (treeCombine H K_pub uporsLayerByte leafAddr hAddr)
     (uporsLeafFn H K_sec K_pub leafAddr hAddr) 0 UPORS_HEIGHT leaves
 
-/-- Pure selection validity predicate on `D_sel` (`SPEC.md §8.1`, independent of `FEW_CODE`):
-    extracts `9` distinct leaves whose Octopus proof climbs to `[0]` with `exactOctopusSibs ≤ 45`. -/
+/-- Single-digest `FEW_SELECT` validity predicate (`SPEC.md §8.1`):
+    extracts `9` distinct leaves whose Octopus proof climbs to `[0]` with `exactOctopusSibs ≤ 45`,
+    AND satisfies `extractUporsX D_sel < UPORS_CODE_LIMIT` for unbiased base-376 codewords. -/
 def ValidUporsSelection (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Bytes 32) (ctrFt : UInt32) : Prop :=
   let D_sel := fewSelectDigest H K_pub D_seed ctrFt
   let leafAddr := extractLeafAddr D_sel
@@ -396,7 +349,8 @@ def ValidUporsSelection (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Byte
     extractUporsLeaves D_sel = some leaves ∧
     leaves.length = UPORS_K ∧
     (uporsExtract H K_sec K_pub leafAddr hAddr48 leaves).1 = [0] ∧
-    exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX
+    exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX ∧
+    extractUporsX D_sel < UPORS_CODE_LIMIT
 
 -- ---------------------------------------------------------------------------
 -- WOTS+C Message Grinding, Bijection & Hypertree Addressing (`SPEC.md §§5, 11`)
@@ -452,15 +406,18 @@ private theorem eq_of_base64_digits :
     omega
 
 /-- Validity predicate on a `WOTS+C` message hash (`SPEC.md §11.1`):
-    2 LSB-first zero bits, all 21 packed 6-bit digits `< 60`, and constant sum `679`. -/
+    2 LSB-first zero bits and constant stretched sum `823` (every 6-bit digit is automatically `< 64 = WOTS_W`). -/
 def ValidWotsHash (h : Bytes 16) : Prop :=
   decodeLE h.toList % 2 ^ WOTS_Z = 0 ∧
-  (∀ c : Fin WOTS_N, wotsCDigit h c < WOTS_W) ∧
   finSum WOTS_N (wotsCDigit h) = WOTS_SUM
 
-theorem wotsCDigit_le_steps {h : Bytes 16} (hv : ValidWotsHash h) (c : Fin WOTS_N) :
+theorem wotsCDigit_lt_w (h : Bytes 16) (c : Fin WOTS_N) :
+    wotsCDigit h c < WOTS_W :=
+  Nat.mod_lt _ (by decide)
+
+theorem wotsCDigit_le_steps {h : Bytes 16} (_hv : ValidWotsHash h) (c : Fin WOTS_N) :
     wotsCDigit h c ≤ WOTS_STEPS := by
-  have hlt := hv.2.1 c
+  have hlt := wotsCDigit_lt_w h c
   unfold WOTS_STEPS WOTS_W at *
   omega
 
@@ -517,7 +474,7 @@ theorem wotsC_dominance {h₁ h₂ : Bytes 16}
     ∃ c : Fin WOTS_N, wotsCDigit h₁ c < wotsCDigit h₂ c := by
   have hdigNe : wotsCDigit h₁ ≠ wotsCDigit h₂ :=
     fun heq => hne (validWotsHash_eq_of_digits_eq hv₁ hv₂ heq)
-  exact constantSum_antichain (hv₁.2.2.trans hv₂.2.2.symm) hdigNe
+  exact constantSum_antichain (hv₁.2.trans hv₂.2.symm) hdigNe
 
 /-- Pack `k` base-64 digits into a natural number `∑_{i=0}^{k-1} ds(i) · 64^i`. -/
 def packBase64 : (k : Nat) → (Fin k → Nat) → Nat
@@ -586,22 +543,22 @@ theorem wotsCDigit_encodeWotsCDigits (ds : Fin WOTS_N → Nat) (hlt : ∀ c, ds 
   rw [hdiv]
   exact packBase64_digit WOTS_N ds hlt c
 
-/-- **`WOTS+C` Surjectivity onto `ValidWotsHash`:** every codeword `ds ∈ L_679(21, 60)` encodes to a valid 16-byte digest. -/
+/-- **`WOTS+C` Surjectivity onto `ValidWotsHash`:** every codeword `ds ∈ L_823(21, 64)` encodes to a valid 16-byte digest. -/
 theorem encodeWotsCDigits_valid (ds : Fin WOTS_N → Nat)
     (hlt : ∀ c, ds c < WOTS_W) (hsum : finSum WOTS_N ds = WOTS_SUM) :
     ValidWotsHash (encodeWotsCDigits ds) := by
   have h64 : ∀ c, ds c < 64 := fun c => by have := hlt c; unfold WOTS_W at this; omega
   have hdig : wotsCDigit (encodeWotsCDigits ds) = ds := funext (wotsCDigit_encodeWotsCDigits ds h64)
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_⟩
   · rw [decodeLE_encodeWotsCDigits ds h64]; exact Nat.mul_mod_right _ _
-  · intro c; rw [hdig]; exact hlt c
   · rw [hdig]; exact hsum
 
 /-- **`WOTS+C` Right-Inverse (Bijection):** re-encoding the digits of any valid 16-byte digest recovers it identically. -/
 theorem encodeWotsCDigits_wotsCDigit {h : Bytes 16} (hv : ValidWotsHash h) :
     encodeWotsCDigits (wotsCDigit h) = h := by
-  have hvEnc := encodeWotsCDigits_valid (wotsCDigit h) hv.2.1 hv.2.2
-  have h64 : ∀ c, wotsCDigit h c < 64 := fun c => by have := hv.2.1 c; unfold WOTS_W at this; omega
+  have hlt := wotsCDigit_lt_w h
+  have hvEnc := encodeWotsCDigits_valid (wotsCDigit h) hlt hv.2
+  have h64 : ∀ c, wotsCDigit h c < 64 := fun c => by have := hlt c; unfold WOTS_W at this; omega
   exact validWotsHash_eq_of_digits_eq hvEnc hv (funext (wotsCDigit_encodeWotsCDigits (wotsCDigit h) h64))
 
 /-- Height of hypertree layer `ℓ` indexed by `Nat` (`7` for `ℓ ≠ 5`, `13` for `ℓ = 5`). -/
@@ -793,10 +750,10 @@ def uporsSignChains (H : HashOracle) (K_sec K_pub : Bytes 32)
     chainSignGeneric H K_sec K_pub uporsLayerByte leafAddr hAddr (UInt16.ofNat leaf)
       (fun c => uporsDigit (codes j) c)
 
-/-- Declarative U-PORS Octopus verification (`SPEC.md §§8.1–8.2, 10.2`):
-    returns `some root` iff 9 distinct leaves extract cleanly from `D_sel`, 9 codewords extract cleanly
-    from `FEW_CODE(D_sel)`, Octopus climbs to `[0]` (`exactOctopusSibs ≤ 45`), AND all unused trailing
-    sibling slots equal `zero16`. -/
+/-- Declarative U-PORS Octopus verification (`SPEC.md §§8.1, 10.2`):
+    returns `some root` iff 9 distinct leaves and 9 unbiased base-376 codewords extract cleanly from
+    the single `FEW_SELECT` digest `D_sel`, Octopus climbs to `[0]` (`exactOctopusSibs ≤ 45`), AND
+    all unused trailing sibling slots equal `zero16`. -/
 def uporsVerify (H : HashOracle) (K_pub : Bytes 32)
     (D_seed : Bytes 32) (ctrFt : UInt32)
     (chains : Fin UPORS_K → Fin UPORS_N → Bytes 16)
@@ -804,7 +761,7 @@ def uporsVerify (H : HashOracle) (K_pub : Bytes 32)
   let D_sel := fewSelectDigest H K_pub D_seed ctrFt
   let leafAddr := extractLeafAddr D_sel
   let hAddr48 := extractLeafAddr_lt_48 D_sel
-  match extractUporsLeaves D_sel, extractUporsCodes H K_pub D_sel with
+  match extractUporsLeaves D_sel, extractUporsCodes D_sel with
   | some leaves, some codes =>
     if hlen : leaves.length = UPORS_K then
       let leafPairs : List (Nat × Bytes 16) :=
@@ -876,7 +833,7 @@ def imprintWithCounters (H : HashOracle) (seed draw : Bytes 32) (ctx M : List UI
   let hAddr := extractLeafAddr_lt D_sel
   let hAddr48 := extractLeafAddr_lt_48 D_sel
   let leaves := (extractUporsLeaves D_sel).getD []
-  let codes := (extractUporsCodes H k.k_pub D_sel).getD (fun _ => ⟨0, by decide⟩)
+  let codes := (extractUporsCodes D_sel).getD (fun _ => ⟨0, by decide⟩)
   let sibs := (uporsExtract H k.k_sec k.k_pub leafAddr hAddr48 leaves).2
   { e           := e
     r           := r
@@ -906,21 +863,23 @@ def verify (H : HashOracle) (id : Bytes 32) (ctx M : List UInt8) (σ : Imprint) 
 -- ---------------------------------------------------------------------------
 
 theorem uporsVerify_honest (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Bytes 32) (ctrFt : UInt32)
-    (hSel : ValidUporsSelection H K_sec K_pub D_seed ctrFt)
-    (hCodesEx : ∃ codes : Fin UPORS_K → Fin UPORS_C,
-      extractUporsCodes H K_pub (fewSelectDigest H K_pub D_seed ctrFt) = some codes) :
+    (hSel : ValidUporsSelection H K_sec K_pub D_seed ctrFt) :
     let D_sel := fewSelectDigest H K_pub D_seed ctrFt
     let leafAddr := extractLeafAddr D_sel
     let hAddr48 := extractLeafAddr_lt_48 D_sel
     let leaves := (extractUporsLeaves D_sel).getD []
-    let codes := (extractUporsCodes H K_pub D_sel).getD (fun _ => ⟨0, by decide⟩)
+    let codes := (extractUporsCodes D_sel).getD (fun _ => ⟨0, by decide⟩)
     let sibs := (uporsExtract H K_sec K_pub leafAddr hAddr48 leaves).2
     uporsVerify H K_pub D_seed ctrFt
       (uporsSignChains H K_sec K_pub leafAddr hAddr48 leaves codes)
       (padSibs sibs) =
     some (uporsRoot H K_sec K_pub leafAddr hAddr48) := by
-  rcases hSel with ⟨leaves, hLeaves, hLen, hTop, hExactSibs⟩
-  rcases hCodesEx with ⟨codes, hCodes⟩
+  rcases hSel with ⟨leaves, hLeaves, hLen, hTop, hExactSibs, hX⟩
+  let codes : Fin UPORS_K → Fin UPORS_C :=
+    let r := extractUporsX (fewSelectDigest H K_pub D_seed ctrFt) % UPORS_CODE_MOD
+    fun j => ⟨(r / (UPORS_C ^ j.val)) % UPORS_C, Nat.mod_lt _ (by decide)⟩
+  have hCodes : extractUporsCodes (fewSelectDigest H K_pub D_seed ctrFt) = some codes := by
+    unfold extractUporsCodes; rw [ite_eq_left hX]
   dsimp only
   let D_sel := fewSelectDigest H K_pub D_seed ctrFt
   let leafAddr := extractLeafAddr D_sel
@@ -1037,7 +996,7 @@ private theorem top_root_eq (H : HashOracle) (K_sec K_pub : Bytes 32)
 /--
   **BLINCS-48-X Conditional Completeness Theorem:**
   Given any hash oracle `H`, 32-byte `seed`, 32-byte `draw`, valid `ctx` (`≤ 255` bytes), `M`,
-  and valid grinding counters `(ctrFt, layerCtrs)` (including non-exhausted `FEW_CODE`),
+  and valid grinding counters `(ctrFt, layerCtrs)`,
   `imprintWithCounters H seed draw ctx M ctrFt layerCtrs` always verifies against `signetId H seed`.
 -/
 theorem blincs_completeness (H : HashOracle) (seed draw : Bytes 32) (ctx M : List UInt8)
@@ -1049,13 +1008,6 @@ theorem blincs_completeness (H : HashOracle) (seed draw : Bytes 32) (ctx M : Lis
             let r := trunc16 (H.keyed k.k_r (short ++ frameContext ctx))
             let D_seed := messageDigest H k.k_pub r k.root short ctx
             ValidUporsSelection H k.k_sec k.k_pub D_seed ctrFt)
-    (hCodesEx : let k := deriveKeys H seed
-                let e := trunc16 (H.keyed k.k_salt draw.toList)
-                let short := contentShort H k.k_content e ctx M
-                let r := trunc16 (H.keyed k.k_r (short ++ frameContext ctx))
-                let D_seed := messageDigest H k.k_pub r k.root short ctx
-                ∃ codes : Fin UPORS_K → Fin UPORS_C,
-                  extractUporsCodes H k.k_pub (fewSelectDigest H k.k_pub D_seed ctrFt) = some codes)
     (hCtrs : let k := deriveKeys H seed
              let e := trunc16 (H.keyed k.k_salt draw.toList)
              let short := contentShort H k.k_content e ctx M
@@ -1086,7 +1038,7 @@ theorem blincs_completeness (H : HashOracle) (seed draw : Bytes 32) (ctx M : Lis
   let hAddr := extractLeafAddr_lt D_sel
   let hAddr48 := extractLeafAddr_lt_48 D_sel
   refine ⟨uporsRoot H k.k_sec k.k_pub leafAddr hAddr48, ?_, ?_⟩
-  · exact uporsVerify_honest H k.k_sec k.k_pub D_seed ctrFt hSel hCodesEx
+  · exact uporsVerify_honest H k.k_sec k.k_pub D_seed ctrFt hSel
   · have ⟨htOk, htRoot⟩ := hypertreeVerifyUpTo_honest H k.k_sec k.k_pub leafAddr hAddr layerCtrs hCtrs LAYERS (Nat.le_refl _)
     refine ⟨htOk, ?_⟩
     rw [htRoot]
@@ -1581,21 +1533,17 @@ private theorem findMinAux_spec (p : Nat → Bool) :
 /-- Decidable check of `ValidWotsHash h`. -/
 def checkValidWotsHash (h : Bytes 16) : Bool :=
   (decodeLE h.toList % 2 ^ WOTS_Z == 0) &&
-  (List.finRange WOTS_N).all (fun c => decide (wotsCDigit h c < WOTS_W)) &&
   (finSum WOTS_N (wotsCDigit h) == WOTS_SUM)
 
 theorem checkValidWotsHash_iff (h : Bytes 16) :
     checkValidWotsHash h = true ↔ ValidWotsHash h := by
   unfold checkValidWotsHash ValidWotsHash
-  simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq]
-  constructor
-  · intro hc; exact ⟨hc.1.1, fun c => hc.1.2 c (List.mem_finRange c), hc.2⟩
-  · intro ⟨h1, h2, h3⟩; exact ⟨⟨h1, fun c _ => h2 c⟩, h3⟩
+  simp only [Bool.and_eq_true, beq_iff_eq]
 
 theorem checkValidWotsHash_eq_true {h : Bytes 16} (hc : checkValidWotsHash h = true) :
     ValidWotsHash h := (checkValidWotsHash_iff h).mp hc
 
-/-- Decidable check of `ValidUporsSelection` (`SPEC.md §8.1`, independent of `FEW_CODE`). -/
+/-- Decidable check of single-digest `ValidUporsSelection` (`SPEC.md §8.1`). -/
 def checkValidUporsSel (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Bytes 32) (ctr : Nat) : Bool :=
   if ctr < 2 ^ 32 then
     let D_sel := fewSelectDigest H K_pub D_seed (UInt32.ofNat ctr)
@@ -1606,7 +1554,8 @@ def checkValidUporsSel (H : HashOracle) (K_sec K_pub : Bytes 32) (D_seed : Bytes
     | some leaves =>
       (leaves.length == UPORS_K) &&
       ((uporsExtract H K_sec K_pub leafAddr hAddr48 leaves).1 == [0]) &&
-      decide (exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX)
+      decide (exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX) &&
+      decide (extractUporsX D_sel < UPORS_CODE_LIMIT)
   else false
 
 theorem checkValidUporsSel_iff (H : HashOracle) (K_sec K_pub D_seed : Bytes 32) (ctr : Nat) :
@@ -1623,14 +1572,14 @@ theorem checkValidUporsSel_iff (H : HashOracle) (K_sec K_pub D_seed : Bytes 32) 
       | some leaves =>
         rw [hl] at hc
         simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
-        exact ⟨hlt, leaves, hl, hc.1.1, hc.1.2, hc.2⟩
+        exact ⟨hlt, leaves, hl, hc.1.1.1, hc.1.1.2, hc.1.2, hc.2⟩
     · rw [ite_eq_right hlt] at hc; cases hc
-  · intro ⟨hlt, leaves, hl, hlen, htop, hcap⟩
+  · intro ⟨hlt, leaves, hl, hlen, htop, hcap, hx⟩
     rw [ite_eq_left hlt]
     dsimp only
     rw [hl]
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-    exact ⟨⟨hlen, htop⟩, hcap⟩
+    exact ⟨⟨⟨hlen, htop⟩, hcap⟩, hx⟩
 
 theorem checkValidUporsSel_eq_true {H : HashOracle} {K_sec K_pub D_seed : Bytes 32} {ctr : Nat}
     (hc : checkValidUporsSel H K_sec K_pub D_seed ctr = true) :
@@ -1659,7 +1608,7 @@ def findMinLayerCtr (H : HashOracle) (K_sec K_pub : Bytes 32)
     (honestLayerInput H K_sec K_pub leafAddr hAddr ℓ.val)
 
 /-- Normative bounded minimum-counter `BLINCS-48-X` signer (`SPEC.md §§6–11`):
-    searches `[0, 2^32)` for minimal `ctr_ft`, extracts `FEW_CODE` (failing closed on `u16` exhaustion),
+    searches `[0, 2^32)` for minimal valid single-digest `ctr_ft` (including unbiased `X < LIMIT`),
     and searches `[0, 2^24)` for minimal `ctr_ℓ` at all 6 layers (failing closed on `u24` exhaustion). -/
 def signNormative (H : HashOracle) (seed draw : Bytes 32) (ctx M : List UInt8) : Option Imprint :=
   if ctx.length ≤ MAX_CONTEXT_LEN then
@@ -1673,23 +1622,20 @@ def signNormative (H : HashOracle) (seed draw : Bytes 32) (ctx M : List UInt8) :
     | some ctrFtNat =>
       let ctrFt := UInt32.ofNat ctrFtNat
       let D_sel := fewSelectDigest H k.k_pub D_seed ctrFt
-      match extractUporsCodes H k.k_pub D_sel with
-      | none => none
-      | some _ =>
-        let leafAddr := extractLeafAddr D_sel
-        let hAddr := extractLeafAddr_lt D_sel
-        match findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨0, by decide⟩,
-              findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨1, by decide⟩,
-              findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨2, by decide⟩,
-              findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨3, by decide⟩,
-              findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨4, by decide⟩,
-              findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨5, by decide⟩ with
-        | some c0, some c1, some c2, some c3, some c4, some c5 =>
-          let layerCtrs : Fin LAYERS → U24 := fun ℓ =>
-            match ℓ.val with
-            | 0 => c0 | 1 => c1 | 2 => c2 | 3 => c3 | 4 => c4 | _ => c5
-          some (imprintWithCounters H seed draw ctx M ctrFt layerCtrs)
-        | _, _, _, _, _, _ => none
+      let leafAddr := extractLeafAddr D_sel
+      let hAddr := extractLeafAddr_lt D_sel
+      match findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨0, by decide⟩,
+            findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨1, by decide⟩,
+            findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨2, by decide⟩,
+            findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨3, by decide⟩,
+            findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨4, by decide⟩,
+            findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨5, by decide⟩ with
+      | some c0, some c1, some c2, some c3, some c4, some c5 =>
+        let layerCtrs : Fin LAYERS → U24 := fun ℓ =>
+          match ℓ.val with
+          | 0 => c0 | 1 => c1 | 2 => c2 | 3 => c3 | 4 => c4 | _ => c5
+        some (imprintWithCounters H seed draw ctx M ctrFt layerCtrs)
+      | _, _, _, _, _, _ => none
   else none
 
 private theorem findMinWotsCtr_spec {H : HashOracle} {K_pub : Bytes 32} {layer : UInt8}
@@ -1754,67 +1700,62 @@ theorem signNormative_sound (H : HashOracle) (seed draw : Bytes 32) (ctx M : Lis
       have ⟨_, hSel⟩ := checkValidUporsSel_eq_true hFtTrue
       let ctrFt := UInt32.ofNat ctrFtNat
       let D_sel := fewSelectDigest H k.k_pub D_seed ctrFt
-      cases hCodes : extractUporsCodes H k.k_pub D_sel with
-      | none => rw [hCodes] at hsig; cases hsig
-      | some codes =>
-        rw [hCodes] at hsig
-        dsimp only at hsig
-        let leafAddr := extractLeafAddr D_sel
-        let hAddr := extractLeafAddr_lt D_sel
-        cases hc0 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨0, by decide⟩ with | none => rw [hc0] at hsig; cases hsig | some c0 =>
-        cases hc1 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨1, by decide⟩ with | none => rw [hc0, hc1] at hsig; cases hsig | some c1 =>
-        cases hc2 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨2, by decide⟩ with | none => rw [hc0, hc1, hc2] at hsig; cases hsig | some c2 =>
-        cases hc3 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨3, by decide⟩ with | none => rw [hc0, hc1, hc2, hc3] at hsig; cases hsig | some c3 =>
-        cases hc4 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨4, by decide⟩ with | none => rw [hc0, hc1, hc2, hc3, hc4] at hsig; cases hsig | some c4 =>
-        cases hc5 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨5, by decide⟩ with | none => rw [hc0, hc1, hc2, hc3, hc4, hc5] at hsig; cases hsig | some c5 =>
-        rw [hc0, hc1, hc2, hc3, hc4, hc5] at hsig
-        simp only [Option.some.injEq] at hsig
-        let layerCtrs : Fin LAYERS → U24 := fun ℓ =>
-          match ℓ.val with | 0 => c0 | 1 => c1 | 2 => c2 | 3 => c3 | 4 => c4 | _ => c5
-        have hCtrs : ∀ ℓ : Fin LAYERS, ValidWotsHash
-            (wotsMsgHash H k.k_pub (UInt8.ofNat ℓ.val) (layerTree leafAddr ℓ.val)
-              (layerTree_lt_48 leafAddr ℓ.val hAddr)
-              (UInt16.ofNat (layerLeaf leafAddr ℓ.val))
-              (honestLayerInput H k.k_sec k.k_pub leafAddr hAddr ℓ.val) (layerCtrs ℓ)) := by
-          intro ⟨lv, hlv⟩
+      let leafAddr := extractLeafAddr D_sel
+      let hAddr := extractLeafAddr_lt D_sel
+      cases hc0 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨0, by decide⟩ with | none => rw [hc0] at hsig; cases hsig | some c0 =>
+      cases hc1 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨1, by decide⟩ with | none => rw [hc0, hc1] at hsig; cases hsig | some c1 =>
+      cases hc2 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨2, by decide⟩ with | none => rw [hc0, hc1, hc2] at hsig; cases hsig | some c2 =>
+      cases hc3 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨3, by decide⟩ with | none => rw [hc0, hc1, hc2, hc3] at hsig; cases hsig | some c3 =>
+      cases hc4 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨4, by decide⟩ with | none => rw [hc0, hc1, hc2, hc3, hc4] at hsig; cases hsig | some c4 =>
+      cases hc5 : findMinLayerCtr H k.k_sec k.k_pub leafAddr hAddr ⟨5, by decide⟩ with | none => rw [hc0, hc1, hc2, hc3, hc4, hc5] at hsig; cases hsig | some c5 =>
+      rw [hc0, hc1, hc2, hc3, hc4, hc5] at hsig
+      simp only [Option.some.injEq] at hsig
+      let layerCtrs : Fin LAYERS → U24 := fun ℓ =>
+        match ℓ.val with | 0 => c0 | 1 => c1 | 2 => c2 | 3 => c3 | 4 => c4 | _ => c5
+      have hCtrs : ∀ ℓ : Fin LAYERS, ValidWotsHash
+          (wotsMsgHash H k.k_pub (UInt8.ofNat ℓ.val) (layerTree leafAddr ℓ.val)
+            (layerTree_lt_48 leafAddr ℓ.val hAddr)
+            (UInt16.ofNat (layerLeaf leafAddr ℓ.val))
+            (honestLayerInput H k.k_sec k.k_pub leafAddr hAddr ℓ.val) (layerCtrs ℓ)) := by
+        intro ⟨lv, hlv⟩
+        match lv with
+        | 0 => exact (findMinWotsCtr_spec hc0).1
+        | 1 => exact (findMinWotsCtr_spec hc1).1
+        | 2 => exact (findMinWotsCtr_spec hc2).1
+        | 3 => exact (findMinWotsCtr_spec hc3).1
+        | 4 => exact (findMinWotsCtr_spec hc4).1
+        | 5 => exact (findMinWotsCtr_spec hc5).1
+        | n + 6 => unfold LAYERS at hlv; omega
+      subst hsig
+      refine ⟨blincs_completeness H seed draw ctx M hCtx ctrFt layerCtrs hSel hCtrs, ?_, ?_⟩
+      · intro y hy hVal
+        have hnat : (imprintWithCounters H seed draw ctx M ctrFt layerCtrs).ctrFt.toNat = ctrFtNat := by
+          simp [imprintWithCounters, ctrFt, UInt32.toNat_ofNat']; omega
+        rw [hnat] at hy
+        have hfalse := hFtMin y (Nat.zero_le _) hy
+        have htrue := (checkValidUporsSel_iff H k.k_sec k.k_pub D_seed y).mpr ⟨by omega, hVal⟩
+        rw [hfalse] at htrue; cases htrue
+      · intro ⟨lv, hlv⟩ y hy hVal
+        have hfalse : checkValidWotsHash (wotsMsgHash H k.k_pub (UInt8.ofNat lv)
+            (layerTree leafAddr lv) (layerTree_lt_48 leafAddr lv hAddr)
+            (UInt16.ofNat (layerLeaf leafAddr lv))
+            (honestLayerInput H k.k_sec k.k_pub leafAddr hAddr lv) y) = false := by
+          simp only [imprintWithCounters] at hy
           match lv with
-          | 0 => exact (findMinWotsCtr_spec hc0).1
-          | 1 => exact (findMinWotsCtr_spec hc1).1
-          | 2 => exact (findMinWotsCtr_spec hc2).1
-          | 3 => exact (findMinWotsCtr_spec hc3).1
-          | 4 => exact (findMinWotsCtr_spec hc4).1
-          | 5 => exact (findMinWotsCtr_spec hc5).1
+          | 0 => exact (findMinWotsCtr_spec hc0).2 y hy
+          | 1 => exact (findMinWotsCtr_spec hc1).2 y hy
+          | 2 => exact (findMinWotsCtr_spec hc2).2 y hy
+          | 3 => exact (findMinWotsCtr_spec hc3).2 y hy
+          | 4 => exact (findMinWotsCtr_spec hc4).2 y hy
+          | 5 => exact (findMinWotsCtr_spec hc5).2 y hy
           | n + 6 => unfold LAYERS at hlv; omega
-        subst hsig
-        refine ⟨blincs_completeness H seed draw ctx M hCtx ctrFt layerCtrs hSel ⟨codes, hCodes⟩ hCtrs, ?_, ?_⟩
-        · intro y hy hVal
-          have hnat : (imprintWithCounters H seed draw ctx M ctrFt layerCtrs).ctrFt.toNat = ctrFtNat := by
-            simp [imprintWithCounters, ctrFt, UInt32.toNat_ofNat']; omega
-          rw [hnat] at hy
-          have hfalse := hFtMin y (Nat.zero_le _) hy
-          have htrue := (checkValidUporsSel_iff H k.k_sec k.k_pub D_seed y).mpr ⟨by omega, hVal⟩
-          rw [hfalse] at htrue; cases htrue
-        · intro ⟨lv, hlv⟩ y hy hVal
-          have hfalse : checkValidWotsHash (wotsMsgHash H k.k_pub (UInt8.ofNat lv)
-              (layerTree leafAddr lv) (layerTree_lt_48 leafAddr lv hAddr)
-              (UInt16.ofNat (layerLeaf leafAddr lv))
-              (honestLayerInput H k.k_sec k.k_pub leafAddr hAddr lv) y) = false := by
-            simp only [imprintWithCounters] at hy
-            match lv with
-            | 0 => exact (findMinWotsCtr_spec hc0).2 y hy
-            | 1 => exact (findMinWotsCtr_spec hc1).2 y hy
-            | 2 => exact (findMinWotsCtr_spec hc2).2 y hy
-            | 3 => exact (findMinWotsCtr_spec hc3).2 y hy
-            | 4 => exact (findMinWotsCtr_spec hc4).2 y hy
-            | 5 => exact (findMinWotsCtr_spec hc5).2 y hy
-            | n + 6 => unfold LAYERS at hlv; omega
-          have htrue := (checkValidWotsHash_iff _).mpr hVal
-          simp only [imprintWithCounters] at htrue
-          change checkValidWotsHash (wotsMsgHash H k.k_pub (UInt8.ofNat lv)
-              (layerTree leafAddr lv) (layerTree_lt_48 leafAddr lv hAddr)
-              (UInt16.ofNat (layerLeaf leafAddr lv))
-              (honestLayerInput H k.k_sec k.k_pub leafAddr hAddr lv) y) = true at htrue
-          rw [hfalse] at htrue; cases htrue
+        have htrue := (checkValidWotsHash_iff _).mpr hVal
+        simp only [imprintWithCounters] at htrue
+        change checkValidWotsHash (wotsMsgHash H k.k_pub (UInt8.ofNat lv)
+            (layerTree leafAddr lv) (layerTree_lt_48 leafAddr lv hAddr)
+            (UInt16.ofNat (layerLeaf leafAddr lv))
+            (honestLayerInput H k.k_sec k.k_pub leafAddr hAddr lv) y) = true at htrue
+        rw [hfalse] at htrue; cases htrue
   · rw [ite_eq_right hCtx] at hsig; cases hsig
 
 end Blincs

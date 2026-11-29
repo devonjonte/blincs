@@ -70,8 +70,8 @@ def querySelectDigest (H : HashOracle) (k : DerivedKeys) (q : SignedQuery) : Byt
   fewSelectDigest H k.k_pub (querySeedDigest H k q) q.ctrFt
 
 /-- A query `q` covers U-PORS chain `(leafAddr, leaf, c)` at target depth `d` iff its selection digest
-    lands on `leafAddr`, extracts 9 distinct cap-valid leaves (`exactOctopusSibs ≤ 45`), extracts 9 codewords
-    chained from `D_sel` via `FEW_CODE(D_sel)`, and opens `leaf` at some slot `i : Fin 9` with depth `≤ d`. -/
+    lands on `leafAddr`, extracts 9 distinct cap-valid leaves (`exactOctopusSibs ≤ 45`) and 9 unbiased
+    base-376 codewords directly from `D_sel`, and opens `leaf` at some slot `i : Fin 9` with depth `≤ d`. -/
 def queryCoversUporsChain (H : HashOracle) (k : DerivedKeys) (q : SignedQuery)
     (leafAddr leaf : Nat) (c : Fin UPORS_N) (d : Nat) : Prop :=
   let Dsel  := querySelectDigest H k q
@@ -80,7 +80,7 @@ def queryCoversUporsChain (H : HashOracle) (k : DerivedKeys) (q : SignedQuery)
     (qCodes : Fin UPORS_K → Fin UPORS_C) (i : Fin UPORS_K),
     extractUporsLeaves Dsel = some leaves ∧
     exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX ∧
-    extractUporsCodes H k.k_pub Dsel = some qCodes ∧
+    extractUporsCodes Dsel = some qCodes ∧
     leaves[i.val]'(by omega) = leaf ∧
     uporsDigit (qCodes i) c ≤ d
 
@@ -246,7 +246,7 @@ inductive ForgeryWitness (H : HashOracle) (seed : Bytes 32)
       (hCap : exactOctopusSibs UPORS_HEIGHT leaves ≤ UPORS_M_MAX)
       (codes : Fin UPORS_K → Fin UPORS_C)
       (hLeaves : extractUporsLeaves (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some leaves)
-      (hCodes : extractUporsCodes H (deriveKeys H seed).k_pub (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some codes)
+      (hCodes : extractUporsCodes (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some codes)
       (j : Fin UPORS_K) (c : Fin UPORS_N)
       (hNotCovered : ∀ q ∈ Q, ¬ queryCoversUporsChain H (deriveKeys H seed) q
         (extractLeafAddr (forgedSelectDigest H (deriveKeys H seed) ctx M σ))
@@ -272,7 +272,7 @@ inductive ForgeryWitness (H : HashOracle) (seed : Bytes 32)
       (hFreshSeed : ∀ q ∈ Q, forgedSeedDigest H (deriveKeys H seed) ctx M σ ≠ querySeedDigest H (deriveKeys H seed) q)
       (hFreshSel : ∀ q ∈ Q, forgedSelectDigest H (deriveKeys H seed) ctx M σ ≠ querySelectDigest H (deriveKeys H seed) q)
       (hLeaves : extractUporsLeaves (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some leaves)
-      (hCodes : extractUporsCodes H (deriveKeys H seed).k_pub (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some codes)
+      (hCodes : extractUporsCodes (forgedSelectDigest H (deriveKeys H seed) ctx M σ) = some codes)
       (hCover : ∀ (j : Fin UPORS_K) (c : Fin UPORS_N),
         ∃ q ∈ Q, queryCoversUporsChain H (deriveKeys H seed) q
           (extractLeafAddr (forgedSelectDigest H (deriveKeys H seed) ctx M σ))
@@ -398,7 +398,7 @@ private theorem upors_forgery_extract (H : HashOracle) (seed : Bytes 32)
   | none =>
     rw [hLeaves] at hUpors; cases hUpors
   | some leaves =>
-    cases hCodes : extractUporsCodes H k.k_pub (fewSelectDigest H k.k_pub D_seed σ.ctrFt) with
+    cases hCodes : extractUporsCodes (fewSelectDigest H k.k_pub D_seed σ.ctrFt) with
     | none =>
       rw [hLeaves, hCodes] at hUpors; cases hUpors
     | some codes =>

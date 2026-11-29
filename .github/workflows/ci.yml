@@ -67,8 +67,7 @@ jobs:
           expected = [
               "Blincs.key_contexts_distinct", "Blincs.encodeTweak_injective", "Blincs.tweak_fields_no_wrap",
               "Blincs.uporsLayerByte_ne_htLayer", "Blincs.frameContext_prefix_free", "Blincs.sliceCount_eq_spernerIE",
-              "Blincs.wots_sperner_cardinality", "Blincs.wots_sperner_gt_pow116", "Blincs.wots_s680_lt_pow116",
-              "Blincs.wots_w59_lt_pow116", "Blincs.upors_slice_count", "Blincs.uporsCode_sum",
+              "Blincs.wots_sperner_cardinality", "Blincs.wots_sperner_gt_pow115", "Blincs.upors_slice_count", "Blincs.uporsCode_sum",
               "Blincs.uporsCode_antichain", "Blincs.wots_dominance", "Blincs.chain_forgery_extract",
               "Blincs.merkleReconstruct_correct", "Blincs.merkle_forgery_collision", "Blincs.octopusClimbAux_extract",
               "Blincs.octopusExtractAux_len_eq_exactSibs", "Blincs.octopusClimbAux_sibs_consumed",

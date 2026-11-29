@@ -65,9 +65,9 @@ def layerHeight (ℓ : Fin LAYERS) : Nat :=
   if ℓ.val = 5 then TOP_HEIGHT else LOW_HEIGHT
 
 def WOTS_N : Nat := 21
-def WOTS_W : Nat := 60
+def WOTS_W : Nat := 64
 def WOTS_STEPS : Nat := WOTS_W - 1
-def WOTS_SUM : Nat := 679
+def WOTS_SUM : Nat := 823
 def WOTS_Z : Nat := 2
 def WOTS_CTR_LEN : Nat := 3
 
@@ -81,7 +81,8 @@ def UPORS_C : Nat := 376
 def UPORS_K : Nat := 9
 def UPORS_M_MAX : Nat := 45
 def UPORS_CTR_LEN : Nat := 4
-def UPORS_SELECT_MAX_DRAWS : Nat := 18
+def UPORS_CODE_MOD : Nat := UPORS_C ^ UPORS_K
+def UPORS_CODE_LIMIT : Nat := (2 ^ 104 / UPORS_CODE_MOD) * UPORS_CODE_MOD
 def UPORS_LAYER : Nat := 128
 def MAX_CONTEXT_LEN : Nat := 255
 
@@ -95,7 +96,7 @@ theorem params_hyper_bits : HYPER_BITS = 48 := rfl
 theorem params_low_leaves : LOW_LEAVES = 128 := rfl
 theorem params_top_leaves : TOP_LEAVES = 8192 := rfl
 theorem params_upors_leaves : UPORS_LEAVES = 2048 := rfl
-theorem params_wots_verify_steps : WOTS_N * WOTS_STEPS - WOTS_SUM = 560 := rfl
+theorem params_wots_verify_steps : WOTS_N * WOTS_STEPS - WOTS_SUM = 500 := rfl
 theorem params_wots_bits : WOTS_Z + 6 * WOTS_N = 128 := rfl
 theorem params_upors_leaf_fits_blake3_block : 16 + UPORS_N * N = 64 := rfl
 theorem params_upors_verify_steps : UPORS_N * UPORS_STEPS - UPORS_SUM = 27 := rfl
@@ -103,17 +104,19 @@ theorem params_upors_len : UPORS_LEN = 1156 := rfl
 theorem params_low_layer_len : LOW_LAYER_LEN = 451 := rfl
 theorem params_top_layer_len : TOP_LAYER_LEN = 547 := rfl
 theorem params_imprint_len : IMPRINT_LEN = 3990 := rfl
-theorem params_select_bits_fit : UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT + HYPER_BITS = 246 := rfl
+theorem params_select_bits_fit : UPORS_K * UPORS_HEIGHT + 5 + HYPER_BITS + 104 = 256 := rfl
+theorem params_code_mod_exact : UPORS_CODE_MOD = 150207149435418497253376 := rfl
+theorem params_code_limit_exact : UPORS_CODE_LIMIT = 20282409502918992291702492889088 := rfl
 theorem params_tree_fits_tweak : 2 ^ HYPER_BITS ≤ 2 ^ 48 := by decide
 theorem params_layers_disjoint : LAYERS ≤ UPORS_LAYER ∧ UPORS_LAYER < 256 := by decide
 
 -- Suite-separated key-derivation context strings (SPEC.md §4).
-def CTX_SECRET_VALUES : String := "BLINCS-48-X 2026-11-26 secret values"
-def CTX_CONTENT_SALT  : String := "BLINCS-48-X 2026-11-26 content salt"
-def CTX_RANDOMIZER    : String := "BLINCS-48-X 2026-11-26 randomizer"
-def CTX_PUBLIC_SEED   : String := "BLINCS-48-X 2026-11-26 public seed"
-def CTX_PUBLIC_HASH   : String := "BLINCS-48-X 2026-11-26 public hash"
-def CTX_CONTENT       : String := "BLINCS-48-X 2026-11-26 content"
+def CTX_SECRET_VALUES : String := "BLINCS-48-X 2026-11-28 secret values"
+def CTX_CONTENT_SALT  : String := "BLINCS-48-X 2026-11-28 content salt"
+def CTX_RANDOMIZER    : String := "BLINCS-48-X 2026-11-28 randomizer"
+def CTX_PUBLIC_SEED   : String := "BLINCS-48-X 2026-11-28 public seed"
+def CTX_PUBLIC_HASH   : String := "BLINCS-48-X 2026-11-28 public hash"
+def CTX_CONTENT       : String := "BLINCS-48-X 2026-11-28 content"
 
 /-- All 6 algorithm key-derivation context strings are pairwise distinct. -/
 theorem key_contexts_distinct :

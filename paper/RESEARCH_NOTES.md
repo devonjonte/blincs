@@ -1,6 +1,6 @@
 # Research Notes for the Science Paper: `U-FORS`, Coding Theory on Asymmetric Hash Channels, and SIMD-Optimal Stateless Hash-Based Signatures
 
-> *Working research ledger for the eventual cryptography paper accompanying `jasonhadler25/blincs`. All `n = 3` and binary Johnson numbers below are computed by exact dynamic programming (zero Monte Carlo).*
+> *Working research ledger for the eventual cryptography paper accompanying `servil-software-factory/blincs`. All `n = 3` and binary Johnson numbers below are computed by exact dynamic programming (zero Monte Carlo).*
 
 ---
 
@@ -142,7 +142,7 @@ Instead of thinning a fixed sphere, coding theory wins by **shaping the symbol c
   - **Bloemen & Garreta (`ePrint 2026/2930`, `BEEP`)**: replaces Mutual Correlated Agreement with $m = 2..5$ DEEP samples relying only on list-decodability.
 - **Architectural relevance to BLINCS:**
   1. *Replacing BLINCS with a STARK proof of `BLAKE3(sk) = pk`:* even with WHIR/BEEP at provable (non-conjectural) 128-bit security, hash-based STARK proofs remain `~40–120 KiB` (7×–20× larger than BLINCS's `6 KiB`), orders of magnitude too RAM/CPU-heavy for an `ST33`, and vastly more complex.
-  2. *Using proximity gaps inside FORS:* FRI/STIR/WHIR test proximity of a *freshly committed* table to a low-degree polynomial using verifier-chosen challenges; in a stateless signature, the signer reveals static preimages from a fixed public key, where Lab 1 already proved MDS/list-recoverable subcodes lose under salt-randomized queries.
+  2. *Using proximity gaps inside FORS:* FRI/STIR/WHIR test proximity of a *freshly committed* table to a low-degree polynomial using verifier-chosen challenges; in a stateless signature, the signer reveals static preimages from a fixed verifying key, where Lab 1 already proved MDS/list-recoverable subcodes lose under salt-randomized queries.
   3. *Philosophical validation:* The 2025–2026 disproofs of beyond-Johnson proximity-gap conjectures (`2025/2046`, `2026/2424`) strongly vindicate BLINCS's choice to rest strictly on **unconditional exact combinatorial bounds + keyed-BLAKE3 2nd-preimage resistance**.
   4. *Where STARKs DO fit:* **Future batch/recursive aggregation** of thousands of BLINCS imprints (e.g., compressing an entire repository's signature chain into one hash-based STARK proof) — orthogonal to single-imprint design.
 

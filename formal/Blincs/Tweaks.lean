@@ -1,6 +1,6 @@
 /-
   BLINCS-48-X Declarative Specification: Tweaks & Context Framing.
-  Proves exact 16-byte serialization, global tweak injectivity across all 8 kinds,
+  Proves exact 16-byte serialization, global tweak injectivity across all 7 kinds,
   zero-wrap unsigned coordinate bounds (`tweak_fields_no_wrap`),
   disjointness of hypertree vs U-PORS layer namespaces, and prefix-free context framing.
 -/
@@ -8,7 +8,7 @@ import Blincs.Params
 
 namespace Blincs
 
-/-- The eight domain-separated tweak kinds (`SPEC.md §5`). -/
+/-- The seven domain-separated tweak kinds (`SPEC.md §5`). -/
 inductive TweakKind where
   | chainSecret   -- 1
   | chain         -- 2
@@ -17,7 +17,6 @@ inductive TweakKind where
   | oneTimeMsg    -- 5
   | message       -- 6
   | fewSelect     -- 7
-  | fewCode       -- 8
   deriving DecidableEq, Repr
 
 def TweakKind.toUInt8 : TweakKind → UInt8
@@ -28,7 +27,6 @@ def TweakKind.toUInt8 : TweakKind → UInt8
   | .oneTimeMsg  => 5
   | .message     => 6
   | .fewSelect   => 7
-  | .fewCode     => 8
 
 theorem TweakKind.toUInt8_injective {a b : TweakKind} (h : a.toUInt8 = b.toUInt8) : a = b := by
   cases a <;> cases b <;> first | rfl | contradiction
@@ -180,8 +178,8 @@ theorem frameContext_injective {c₁ c₂ : List UInt8}
   exact (frameContext_prefix_free h₁ h₂ h').1
 
 /-- **Zero-Wrap Tweak Coordinate Bounds (`SPEC.md §§3, 5`):** every coordinate actually constructed
-    by `BLINCS-48-X` (leaf index, chain slot, chain index, chain step, Merkle level, node index,
-    and `FEW_CODE` block index) fits strictly inside its unsigned tweak field without modular wrap. -/
+    by `BLINCS-48-X` (leaf index, chain slot, chain index, chain step, Merkle level, and node index)
+    fits strictly inside its unsigned tweak field without modular wrap. -/
 theorem tweak_fields_no_wrap :
     (∀ leaf < TOP_LEAVES, (UInt16.ofNat leaf).toNat = leaf) ∧
     (∀ leaf < UPORS_LEAVES, (UInt16.ofNat leaf).toNat = leaf) ∧
@@ -190,9 +188,8 @@ theorem tweak_fields_no_wrap :
     (∀ c < WOTS_N, (UInt16.ofNat c).toNat = c) ∧
     (∀ s < WOTS_STEPS, (UInt32.ofNat s).toNat = s) ∧
     (∀ lvl ≤ TOP_HEIGHT, (UInt16.ofNat lvl).toNat = lvl) ∧
-    (∀ p < TOP_LEAVES, (UInt32.ofNat p).toNat = p) ∧
-    (∀ blk < 65536, (UInt16.ofNat blk).toNat = blk) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    (∀ p < TOP_LEAVES, (UInt32.ofNat p).toNat = p) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro leaf h; simp [UInt16.toNat_ofNat', TOP_LEAVES, TOP_HEIGHT] at h ⊢; omega
   · intro leaf h; simp [UInt16.toNat_ofNat', UPORS_LEAVES, UPORS_HEIGHT] at h ⊢; omega
   · intro leaf hl c hc; simp [UInt32.toNat_ofNat', TOP_LEAVES, TOP_HEIGHT, WOTS_N] at hl hc ⊢; omega
@@ -201,6 +198,5 @@ theorem tweak_fields_no_wrap :
   · intro s h; simp [UInt32.toNat_ofNat', WOTS_STEPS, WOTS_W] at h ⊢; omega
   · intro lvl h; simp [UInt16.toNat_ofNat', TOP_HEIGHT] at h ⊢; omega
   · intro p h; simp [UInt32.toNat_ofNat', TOP_LEAVES, TOP_HEIGHT] at h ⊢; omega
-  · intro blk h; simp [UInt16.toNat_ofNat']; omega
 
 end Blincs

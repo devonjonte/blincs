@@ -3,7 +3,7 @@
 //! Written for legibility and 1-to-1 correspondence with [`SPEC.md`](../../SPEC.md).
 //! For the production implementation with super-wave SIMD batching, `#![no_std]` verifier,
 //! and lock-free local randomness management, see
-//! [`jasonhadler25/signet`](https://github.com/jasonhadler25/signet).
+//! [`servil-software-factory/signet`](https://github.com/servil-software-factory/signet).
 //!
 //! Uses strictly single-threaded [`blake3_servil_core`] and forbids `unsafe` code.
 
@@ -36,12 +36,12 @@ pub const HYPER_BITS: usize = 5 * LOW_HEIGHT + TOP_HEIGHT;
 
 /// `WOTS+C` chains per hypertree leaf (`n = 21`).
 pub const WOTS_N: usize = 21;
-/// `WOTS+C` chain cardinality (`w = 60`, 6-bit digits in `0..=59`).
-pub const WOTS_W: usize = 60;
-/// Maximum `WOTS+C` chain steps (`w - 1 = 59`).
+/// `WOTS+C` chain cardinality (`w = 64 = 2^6`, every 6-bit digit `0..=63` valid — zero range check).
+pub const WOTS_W: usize = 64;
+/// Maximum `WOTS+C` chain steps (`w - 1 = 63`).
 pub const WOTS_STEPS: usize = WOTS_W - 1;
-/// Constant upper-half digit sum (`2^{128} / |L_679(21, 60)| = 4,086.9` mean trials; exact `560` verify steps/layer).
-pub const WOTS_SUM: usize = 679;
+/// Constant stretched upper-half digit sum (`2^{128} / |L_823(21, 64)| = 5,166.1` mean trials; exact `500` verify steps/layer).
+pub const WOTS_SUM: usize = 823;
 /// Required LSB-first zero bits on `ONE_TIME_MSG` (`2 + 21 * 6 = 128` bits exact).
 pub const WOTS_Z: usize = 2;
 /// Byte length of the deterministic `u24` LE `WOTS+C` layer counter.
@@ -67,8 +67,10 @@ pub const UPORS_K: usize = 9;
 pub const UPORS_M_MAX: usize = 45;
 /// Byte length of the `u32` `U-PORS` selection counter (`4`).
 pub const UPORS_CTR_LEN: usize = 4;
-/// Maximum `11`-bit chunks scanned inside one `FEW_SELECT` digest (`18 * 11 + 48 = 246 <= 256`).
-pub const UPORS_SELECT_MAX_DRAWS: usize = 18;
+/// Exact modulus `376^9` for unbiased base-376 codeword extraction from `H_sel[19..32]`.
+pub const UPORS_CODE_MOD: u128 = 150_207_149_435_418_497_253_376;
+/// Exact rejection limit `floor(2^104 / 376^9) * 376^9` (`P(X >= limit) < 2^{-27.5}`).
+pub const UPORS_CODE_LIMIT: u128 = 20_282_409_502_918_992_291_702_492_889_088;
 /// Tweak layer byte `0x80` separating `U-PORS` from hypertree layers `0..6`.
 pub const UPORS_LAYER: u8 = 0x80;
 /// Maximum length of the framed application context in bytes.
@@ -85,7 +87,9 @@ pub const IMPRINT_LEN: usize = 2 * N + UPORS_LEN + 5 * LOW_LAYER_LEN + TOP_LAYER
 
 const _: () = {
     assert!(HYPER_BITS == 48);
-    assert!(UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT + HYPER_BITS == 246);
+    assert!(WOTS_W == 64 && WOTS_N * WOTS_STEPS - WOTS_SUM == 500);
+    assert!(UPORS_CODE_MOD == 376u128.pow(9));
+    assert!(UPORS_CODE_LIMIT == ((1u128 << 104) / UPORS_CODE_MOD) * UPORS_CODE_MOD);
     assert!(16 + UPORS_N * N == 64);
     assert!(UPORS_LEN == 1156 && LOW_LAYER_LEN == 451 && TOP_LAYER_LEN == 547);
     assert!(IMPRINT_LEN == 3990);
@@ -96,17 +100,17 @@ const _: () = {
 // ---------------------------------------------------------------------------
 
 /// Secret-values KDF context (`K_sec`).
-pub const CTX_SECRET_VALUES: &str = "BLINCS-48-X 2026-11-26 secret values";
+pub const CTX_SECRET_VALUES: &str = "BLINCS-48-X 2026-11-28 secret values";
 /// Content-salt KDF context (`K_salt`).
-pub const CTX_CONTENT_SALT: &str = "BLINCS-48-X 2026-11-26 content salt";
+pub const CTX_CONTENT_SALT: &str = "BLINCS-48-X 2026-11-28 content salt";
 /// Randomizer KDF context (`K_R`).
-pub const CTX_RANDOMIZER: &str = "BLINCS-48-X 2026-11-26 randomizer";
+pub const CTX_RANDOMIZER: &str = "BLINCS-48-X 2026-11-28 randomizer";
 /// Public-seed KDF context (`pk_seed`).
-pub const CTX_PUBLIC_SEED: &str = "BLINCS-48-X 2026-11-26 public seed";
+pub const CTX_PUBLIC_SEED: &str = "BLINCS-48-X 2026-11-28 public seed";
 /// Public-hash KDF context (`K_pub`).
-pub const CTX_PUBLIC_HASH: &str = "BLINCS-48-X 2026-11-26 public hash";
+pub const CTX_PUBLIC_HASH: &str = "BLINCS-48-X 2026-11-28 public hash";
 /// Content-key KDF context (`K_content`).
-pub const CTX_CONTENT: &str = "BLINCS-48-X 2026-11-26 content";
+pub const CTX_CONTENT: &str = "BLINCS-48-X 2026-11-28 content";
 
 /// Tweak kind for secret chain start values (`K_sec`).
 pub const KIND_CHAIN_SECRET: u8 = 1;
@@ -120,10 +124,8 @@ pub const KIND_NODE: u8 = 4;
 pub const KIND_ONE_TIME_MSG: u8 = 5;
 /// Tweak kind for message digest seed `D_seed` (`K_pub`).
 pub const KIND_MESSAGE: u8 = 6;
-/// Tweak kind for `U-PORS` leaf selection and Octopus cap grinding (`K_pub`).
+/// Tweak kind for single-digest `U-PORS` leaf selection, Octopus cap, and codeword extraction (`K_pub`).
 pub const KIND_FEW_SELECT: u8 = 7;
-/// Tweak kind for indexed `U-PORS` codeword extraction (`K_pub`).
-pub const KIND_FEW_CODE: u8 = 8;
 
 /// Construct a 16-byte domain-separation tweak (`SPEC.md §5`).
 pub fn tweak(kind: u8, layer: u8, tree: u64, leaf: u16, a: u16, b: u32) -> [u8; 16] {
@@ -203,9 +205,9 @@ pub fn hex_unrank(mut idx: usize) -> [usize; UPORS_N] {
     unreachable!("hex_unrank exhausted")
 }
 
-/// Decode `WOTS+C(n = 21, w = 60, z = 2, S = 679)` directly from `H_l[0..16]` (`SPEC.md §11.1`):
-/// requires `(lo & 3) == 0`, all 21 packed 6-bit fields `d_i < 60`, and `sum(d_i) == 679`.
-/// Zero division, zero Sperner DP, zero static lookup tables.
+/// Decode `WOTS+C(n = 21, w = 64, z = 2, S = 823)` directly from `H_l[0..16]` (`SPEC.md §11.1`):
+/// requires `(lo & 3) == 0` and `sum(d_i) == 823`. Because `w = 64 = 2^6`, every 6-bit digit is in
+/// `0..=63` with zero digit-range check, zero division, zero Sperner DP, and zero lookup tables.
 pub fn decode_wots_c(digest: &[u8; 32]) -> Option<[usize; WOTS_N]> {
     let lo = u128::from_le_bytes(digest[..16].try_into().unwrap());
     if (lo & 3) != 0 {
@@ -215,9 +217,6 @@ pub fn decode_wots_c(digest: &[u8; 32]) -> Option<[usize; WOTS_N]> {
     let mut sum = 0usize;
     for (i, slot) in digits.iter_mut().enumerate() {
         let d = usize::try_from((lo >> (WOTS_Z + 6 * i)) & 63).unwrap();
-        if d >= WOTS_W {
-            return None;
-        }
         *slot = d;
         sum += d;
     }
@@ -297,14 +296,12 @@ impl Signet {
 
         let d_seed = compute_d_seed(&self.k_pub, &r, &self.top_tree[1], &short, &fctx);
         let sel = grind_upors_selection(&self.k_pub, &d_seed);
-        let codewords =
-            extract_upors_codewords(&self.k_pub, &sel.h_sel).expect("FEW_CODE block_idx overflow");
 
         let mut out = [0u8; IMPRINT_LEN];
         out[..N].copy_from_slice(&e);
         out[N..2 * N].copy_from_slice(&r);
 
-        let (upors_root, upors_bytes) = upors_sign(&self.k_sec, &self.k_pub, &sel, &codewords);
+        let (upors_root, upors_bytes) = upors_sign(&self.k_sec, &self.k_pub, &sel, &sel.codewords);
         out[2 * N..2 * N + UPORS_LEN].copy_from_slice(&upors_bytes);
 
         let mut node = upors_root;
@@ -395,10 +392,7 @@ impl SignetId {
         let Some(sel) = verify_upors_selection(&k_pub, &d_seed, ctr_ft) else {
             return false;
         };
-        let Some(codewords) = extract_upors_codewords(&k_pub, &sel.h_sel) else {
-            return false;
-        };
-        let Some(mut node) = upors_verify(&k_pub, &sel, &codewords, upors_slice) else {
+        let Some(mut node) = upors_verify(&k_pub, &sel, &sel.codewords, upors_slice) else {
             return false;
         };
 
@@ -502,12 +496,19 @@ fn compute_d_seed(
 // 6. U-PORS selection, codewords, Octopus sign & verify (SPEC.md §§8, 10)
 // ---------------------------------------------------------------------------
 
-struct UporsSel {
-    ctr: u32,
-    h_sel: [u8; 32],
+struct ParsedSel {
     leaf_addr: u64,
     leaves: [u16; UPORS_K],
     sibs: usize,
+    codewords: [[usize; UPORS_N]; UPORS_K],
+}
+
+struct UporsSel {
+    ctr: u32,
+    leaf_addr: u64,
+    leaves: [u16; UPORS_K],
+    sibs: usize,
+    codewords: [[usize; UPORS_N]; UPORS_K],
 }
 
 fn count_octopus_sibs(sorted_leaves: &[u16; UPORS_K]) -> usize {
@@ -535,33 +536,44 @@ fn count_octopus_sibs(sorted_leaves: &[u16; UPORS_K]) -> usize {
     sibs
 }
 
-fn parse_select_digest(d: &[u8; 32]) -> Option<(u64, [u16; UPORS_K], usize)> {
+fn parse_select_digest(d: &[u8; 32]) -> Option<ParsedSel> {
     let mut leaves = [0u16; UPORS_K];
-    let mut found = 0usize;
-    for i in 0..UPORS_SELECT_MAX_DRAWS {
-        let x = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
-        if !leaves[..found].contains(&x) {
-            leaves[found] = x;
-            found += 1;
-            if found == UPORS_K {
-                break;
-            }
-        }
-    }
-    if found < UPORS_K {
-        return None;
+    for (i, slot) in leaves.iter_mut().enumerate() {
+        *slot = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
     }
     leaves.sort_unstable();
+    if leaves.windows(2).any(|w| w[0] == w[1]) {
+        return None;
+    }
     let sibs = count_octopus_sibs(&leaves);
     if sibs > UPORS_M_MAX {
         return None;
     }
-    let leaf_addr = read_bits(d, UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT, HYPER_BITS);
-    Some((leaf_addr, leaves, sibs))
+    let mut x_bytes = [0u8; 16];
+    x_bytes[..13].copy_from_slice(&d[19..32]);
+    let x = u128::from_le_bytes(x_bytes);
+    if x >= UPORS_CODE_LIMIT {
+        return None;
+    }
+    let mut r = x % UPORS_CODE_MOD;
+    let c_u128 = u128::try_from(UPORS_C).unwrap();
+    let mut codewords = [[0usize; UPORS_N]; UPORS_K];
+    for slot in &mut codewords {
+        *slot = hex_unrank(usize::try_from(r % c_u128).unwrap());
+        r /= c_u128;
+    }
+    let mut addr_bytes = [0u8; 8];
+    addr_bytes[..6].copy_from_slice(&d[13..19]);
+    Some(ParsedSel {
+        leaf_addr: u64::from_le_bytes(addr_bytes),
+        leaves,
+        sibs,
+        codewords,
+    })
 }
 
 #[inline]
-fn parse_select_fast(d: &[u8; 32]) -> Option<(u64, [u16; UPORS_K], usize)> {
+fn parse_select_fast(d: &[u8; 32]) -> Option<ParsedSel> {
     let w0 = u64::from_le_bytes(d[0..8].try_into().unwrap());
     let w1 = u64::from_le_bytes(d[8..16].try_into().unwrap());
     let m5 = (1u64 << ((w0 >> 5) & 63))
@@ -604,13 +616,13 @@ fn grind_upors_selection(k_pub: &[u8; 32], d_seed: &[u8; 32]) -> UporsSel {
     loop {
         th.hash_counter_range(&tmpl, 12, start, &mut out);
         for (i, d) in out.iter().enumerate() {
-            if let Some((leaf_addr, leaves, sibs)) = parse_select_fast(d) {
+            if let Some(p) = parse_select_fast(d) {
                 return UporsSel {
                     ctr: start + u32::try_from(i).unwrap(),
-                    h_sel: *d,
-                    leaf_addr,
-                    leaves,
-                    sibs,
+                    leaf_addr: p.leaf_addr,
+                    leaves: p.leaves,
+                    sibs: p.sibs,
+                    codewords: p.codewords,
                 };
             }
         }
@@ -624,39 +636,14 @@ fn verify_upors_selection(k_pub: &[u8; 32], d_seed: &[u8; 32], ctr: u32) -> Opti
     msg[16..48].copy_from_slice(d_seed);
     msg[48..52].copy_from_slice(&ctr.to_le_bytes());
     let d = keyed(k_pub, &msg);
-    let (leaf_addr, leaves, sibs) = parse_select_digest(&d)?;
+    let p = parse_select_digest(&d)?;
     Some(UporsSel {
         ctr,
-        h_sel: d,
-        leaf_addr,
-        leaves,
-        sibs,
+        leaf_addr: p.leaf_addr,
+        leaves: p.leaves,
+        sibs: p.sibs,
+        codewords: p.codewords,
     })
-}
-
-fn extract_upors_codewords(
-    k_pub: &[u8; 32],
-    h_sel: &[u8; 32],
-) -> Option<[[usize; UPORS_N]; UPORS_K]> {
-    let mut out = [[0usize; UPORS_N]; UPORS_K];
-    let mut got = 0usize;
-    let mut msg = [0u8; 48];
-    msg[16..48].copy_from_slice(h_sel);
-    for block_idx in 0..=u16::MAX {
-        msg[..16].copy_from_slice(&tweak(KIND_FEW_CODE, UPORS_LAYER, 0, 0, block_idx, 0));
-        let b = keyed(k_pub, &msg);
-        for j in 0..28usize {
-            let v = usize::try_from(read_bits(&b, j * 9, 9)).unwrap();
-            if v < UPORS_C {
-                out[got] = hex_unrank(v);
-                got += 1;
-                if got == UPORS_K {
-                    return Some(out);
-                }
-            }
-        }
-    }
-    None
 }
 
 fn upors_build_leaves(
@@ -1099,8 +1086,8 @@ fn merkle_reconstruct(
 // ---------------------------------------------------------------------------
 
 const SELF_TEST_ID: [u8; 32] = [
-    0x7e, 0xe7, 0xfe, 0x20, 0xda, 0xc8, 0x20, 0xb1, 0x76, 0x25, 0xca, 0xd3, 0xa3, 0x8a, 0x8a, 0xf6,
-    0x96, 0xa6, 0x9a, 0x74, 0x99, 0x2f, 0x01, 0xa7, 0xc9, 0xed, 0x36, 0x80, 0x69, 0x9d, 0x2c, 0x5c,
+    0x27, 0x01, 0x29, 0x15, 0x1a, 0x4f, 0x2b, 0x2a, 0x23, 0xb1, 0xb6, 0xc5, 0xa1, 0xd1, 0x3d, 0x83,
+    0x77, 0xc5, 0x31, 0xd0, 0x47, 0x2f, 0x7d, 0xc6, 0xad, 0x66, 0xd2, 0x65, 0x79, 0xd8, 0x0c, 0xc9,
 ];
 const SELF_TEST_CTX: &[u8] = b"BLINCS-48-X reference vector v1";
 const SELF_TEST_MSG: &[u8] = b"hello, BLINCS";
@@ -1110,8 +1097,8 @@ const SELF_TEST_IMPRINT: &[u8; IMPRINT_LEN] =
 /// Run the quick fail-closed startup self-test recommended by `SPEC.md §12`.
 ///
 /// 1. Initializes `blake3-servil-core` (running its own CPU-kernel self-test).
-/// 2. Verifies the canonical `BLINCS-48-X` reference imprint (`~63 us`).
-/// 3. Confirms 1-bit tamper rejection and wrong-context rejection (`~126 us`).
+/// 2. Verifies the canonical `BLINCS-48-X` reference imprint (`~50 us`).
+/// 3. Confirms 1-bit tamper rejection and wrong-context rejection (`~100 us`).
 ///
 /// Panics immediately on any mismatch.
 pub fn self_test() {
