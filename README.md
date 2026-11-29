@@ -4,7 +4,7 @@
 
 **BLINCS** is a stateless hash-based signature algorithm based on BLAKE3 and SPHINCS. This repository is the **specification, teaching reference implementation, exhaustive deterministic certifier, Lean 4 formalization, and cryptography paper** for **`BLINCS-48-X`** (`13+7×5` stretched power-of-two `WOTS+C` hypertree + single height-11 single-digest `U-PORS` Octopus tree, **`3,990`-byte** imprints, lifetime budget $q_s \le 2^{48}$).
 
-- For the **optimized Rust implementation** (`19,584`-chain single-threaded SIMD super-wave signing, `#![no_std]` zero-alloc verifier + `28.6 KiB` zero-import WASM target, lock-free local randomness state), see [`servil-software-factory/signet`](https://github.com/servil-software-factory/signet).
+- For the **optimized Rust implementation** (`19,584`-chain single-threaded SIMD super-wave signing, `#![no_std]` zero-alloc verifier + `27.1 KiB` zero-import WASM target, lock-free local randomness state), see [`servil-software-factory/signet`](https://github.com/servil-software-factory/signet).
 - For **Git commit/tag imprinting** built on `signet`, see [`servil-software-factory/git-signet`](https://github.com/servil-software-factory/git-signet).
 
 ---
