@@ -27,9 +27,12 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
       - run: cargo test --release --locked
-      - name: Compile and run fast deterministic checks on tools/upors_cert.rs
+      - name: Compile and run fast deterministic checks on tools/upors_cert.rs (with overflow checks)
         working-directory: .
-        run: rustc --edition 2024 -O -D warnings tools/upors_cert.rs -o /tmp/upors_cert_ci && /tmp/upors_cert_ci --fast && rm -f /tmp/upors_cert_ci
+        run: rustc --edition 2024 -O -C overflow-checks=yes -D warnings tools/upors_cert.rs -o /tmp/upors_cert_ci && /tmp/upors_cert_ci --fast && rm -f /tmp/upors_cert_ci
+      - name: Independent multiprecision Python spot-check on complete T_11 orbits
+        working-directory: .
+        run: python3 tools/verify_orbit_sample.py
       - name: Run Causal Testing self-tests (tools/test_causal_check.py)
         working-directory: .
         run: python3 tools/test_causal_check.py --runner cargo-test

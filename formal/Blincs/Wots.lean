@@ -4,14 +4,13 @@
     1. **General Constant-Sum Antichain Theorem** (`constantSum_antichain`): any two distinct
        vectors with equal coordinate sum satisfy `∃ c, f c < g c`.
     2. **Unified Chain Completeness & Forgery Extraction** (`chain_complete`, `chain_forgery_extract`)
-       shared by `WOTS+C` (`maxSteps = 59`) and `U-PORS` (`maxSteps = 23`).
+       shared by `WOTS+C` (`maxSteps = 63`) and `U-PORS` (`maxSteps = 23`).
     3. **U-PORS Zero-Table Hexagon Slice (`L_42(3, 24)`, `C = 376`)**:
        exact bounds (`≤ 23`), exact constant sum (`= 42`), injectivity, and strict antichain
        dominance (`uporsCode_antichain`).
-    4. **WOTS+C Constant-Sum Slice Cardinality (`L_679(21, 60)`, `> 2^116`)**:
-       exact kernel-verified cardinality `83,261,328,062,314,682,436,358,950,675,433,803 > 2^116`
-       via direct Hockey-Stick/Pascal proof (`sliceCount_eq_spernerIE`), plus minimality checks
-       (`wots_s680_lt_pow116`, `wots_w59_lt_pow116`).
+    4. **WOTS+C Constant-Sum Slice Cardinality (`L_823(21, 64)`, `> 2^115`)**:
+       exact kernel-verified cardinality `65,868,772,542,465,275,835,144,922,687,451,616 > 2^115`
+       via direct Hockey-Stick/Pascal proof (`sliceCount_eq_spernerIE`).
 -/
 import Blincs.Params
 

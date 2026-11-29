@@ -1,13 +1,13 @@
 /-
   BLINCS-48-X Declarative Specification: Complete Scheme (`WOTS+C` + `U-PORS`), Wire Format & Completeness.
-  Matches SPEC.md §§4–11 byte-for-byte over an abstract `HashOracle` (`keyed`, `derive`):
+  Matches SPEC.md §§4–11 (Draft 0.6.0) byte-for-byte over an abstract `HashOracle` (`keyed`, `derive`):
     - `CHAIN_SECRET`: `tweak(1, layer, tree, 0, 0, leaf * n_chains + c)`, empty data (`SPEC.md §§5, 9`)
     - `ONE_TIME_MSG`: `tweak(5, layer, tree, leaf, 0, 0)`, data `child_root || u32_le(ctr_l)` (`SPEC.md §§5, 11.1`)
     - `FEW_SELECT`:   `tweak(7, 0x80, 0, 0, 0, 0)`, data `D_seed || u32_le(ctr_ft)` (`SPEC.md §§5, 8.1`)
-    - `FEW_CODE`:     `tweak(8, 0x80, 0, 0, block_idx, 0)`, data `H_sel` (`48 B`, chained from `FEW_SELECT`, `SPEC.md §§5, 8.2`),
-                      returning `Option` (fails closed as `none` on block-index exhaustion, never defaulting to `0`)
-    - `U-PORS` selection: up to 18 consecutive 11-bit draws from bits `0..198` collecting first 9 distinct leaves
-      sorted ascending, plus 48-bit `leaf_addr` from bits `198..246` (`SPEC.md §8.1`).
+    - Single-digest disjoint-field `U-PORS` selection & codeword extraction (zero `FEW_CODE` oracle):
+      9 consecutive 11-bit leaf draws from bits `0..99` (rejecting any duplicate), byte-aligned 48-bit
+      `leaf_addr` from bytes `13..19` (bits `104..152`), and byte-aligned unbiased 104-bit base-376
+      codeword extraction from bytes `19..32` (bits `152..256`, rejecting `X >= UPORS_CODE_LIMIT`).
   Mechanically proves (ZERO `sorry`, ZERO custom axioms):
     1. Exact wire length (`encodeImprint_length`: `3,990` bytes), injectivity (`encodeImprint_injective`),
        and parser round-trip (`decodeImprint_encodeImprint`) + wrong-length rejection (`decodeImprint_bad_len`).

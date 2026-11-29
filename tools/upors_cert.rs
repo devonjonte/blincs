@@ -163,8 +163,9 @@ fn verify_u3_envelope_all_t() -> ((u128, u128), (u128, u128)) {
     let mut tail_rhs = U256::pow_u64(79, 16).mul_u64(376 * 7495);
     for _ in 0..16 { tail_rhs = tail_rhs.mul_u64(94); }
     assert!(tail_lhs.cmp_val(&tail_rhs) == std::cmp::Ordering::Greater);
-    // Exact coefficient L1 norm proof: (1 + 7495/5546 + 1949/5546)^9 = (14990/5546)^9 < 7700!
+    // Exact BigUint + overflow-free u128 proof of ||c||_1 for u_3: (14990/5546)^9 < 7700!
     assert!(14990u128.pow(9) < 7700u128 * 5546u128.pow(9));
+    assert!(BigUint::pow_u64(14_990, 9).cmp_val(&BigUint::pow_u64(5_546, 9).mul_u64(7_700)) == std::cmp::Ordering::Less);
     println!("[CERTIFIED] Exact integer proof: u_3(t) >= q_C(t) for ALL integers t >= 0 (exact t=0,1; checked t=1..=16; tail proved t>=16) & ||c||_1 = (14990/5546)^9 < 7700.");
 
     // Exact BigUint proof of BOTH:
@@ -214,8 +215,10 @@ fn verify_u3_envelope_all_t() -> ((u128, u128), (u128, u128)) {
     }
     // Verify l_3(t) < 87/100 for all t >= 1 (195647 * 20^t > 40265) and u_3(t) < 1 for all t >= 1 (7495 * 79^t > 1949 * 20^t):
     assert!(195_647u64 * 20 > 40_265 && 7495u64 * 79 > 1949u64 * 20);
-    // Exact coefficient L1 norm for l_3: (87/100 + 195647/178600 + 8053/35720)^9 < 1600!
-    assert!(391_294u128.pow(9) < 1600u128 * 178_600u128.pow(9));
+    // Exact BigUint + overflow-free u128 proof of ||c||_1 for l_3: (391294/178600)^9 < (11/5)^9 < 1600!
+    assert!(5u128 * 391_294 < 11u128 * 178_600);
+    assert!(11u128.pow(9) < 1600u128 * 5u128.pow(9));
+    assert!(BigUint::pow_u64(391_294, 9).cmp_val(&BigUint::pow_u64(178_600, 9).mul_u64(1600)) == std::cmp::Ordering::Less);
     println!("[CERTIFIED] Exact integer lower-bound proofs (all t >= 0, monotone cutoff t=19): l_3(t) <= q_C(t) and u_3(t) <= (1149/1000)*q_C(t).");
 
     let qc2_den = 376u128 * 376 * 376;
@@ -822,7 +825,7 @@ fn indep_canon_and_stab(leaves: &[u16], h: usize, lo: usize, hi: usize) -> (Vec<
 }
 
 /// Independent canonical-orbit completeness & zero-duplicate proof:
-///  1. On small tree (H=4, K=3, m_max=6) and (H=5, K=4, m_max=8), enumerates EVERY subset by brute force,
+///  1. On small tree (H=4, K=3, m_max=6), enumerates EVERY subset by brute force,
 ///     groups by canonical Aut(T_h) signature, and verifies exact 1-to-1 bijection with recursive orbit builder.
 ///  2. On the ACTUAL H=10 sub10[1..=9] orbit tables used to construct all 1,614,132 T_11 orbits,
 ///     independently verifies EVERY entry's canonical Aut(T_10) signature is pairwise DISTINCT, its exact
@@ -1043,6 +1046,23 @@ fn eval_orbit_with_bases(
     nxt: &mut Vec<F256>,
     global_acc: &mut [SAcc448; K_POW + 1],
 ) {
+    // Exact per-orbit histogram invariants: sum_A J(A) = |F|, J([K]) = 1, and sum_{A ni i} J(A) = (K/L) * |F|!
+    let mut sum_j = 0u128;
+    let mut marg = [0u128; K];
+    for m in 0..N2 {
+        let v = jc[m];
+        sum_j += v;
+        for i in 0..K {
+            if (m >> i) & 1 != 0 {
+                marg[i] += v;
+            }
+        }
+    }
+    assert_eq!(sum_j, total_f, "orbit histogram total != |F|");
+    assert_eq!(jc[N2 - 1], 1, "orbit histogram J([K]) != 1");
+    for i in 0..K {
+        assert_eq!(marg[i] * (L as u128), (K as u128) * total_f, "orbit histogram leaf marginal mismatch at leaf {i}");
+    }
     for m in 0..N2 {
         cur[m] = F256::from_ratio_fast_u128(jc[m], total_f);
     }
@@ -1683,6 +1703,7 @@ const ARCHIVED_CAP_S: [[u64; 7]; K_POW + 1] = [
 
 fn main() {
     let fast_mode = std::env::args().any(|a| a == "--fast");
+    let dump_sample = std::env::args().any(|a| a == "--dump-sample");
     let t_start = Instant::now();
     let ((qc1_n, qc1_d), (qc2_n, qc2_d)) = verify_u3_envelope_all_t();
     verify_small_tree_ground_truth();
@@ -1715,6 +1736,44 @@ fn main() {
         c_mag16[idx] = F256::from_ratio_exact_u128(num, den * 16);
     }
     let sym_tables = build_sym_tables();
+
+    if dump_sample {
+        // Dump 3 diverse complete T_11 orbits (0, 1, and 4 sibling pairs) for independent
+        // multiprecision verification (tools/verify_orbit_sample.py) with sibling-pair dedup active!
+        let samples: [[u16; K]; 3] = [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16],           // 0 sibling pairs, sibs=19
+            [0, 1, 4, 12, 20, 64, 128, 1024, 1026],    // 1 sibling pair, sibs=35
+            [0, 1, 2, 3, 64, 65, 1024, 1025, 1536],    // 4 sibling pairs, sibs=26
+        ];
+        let mut cur_s = vec![F256::ZERO; N3];
+        let mut nxt_s = vec![F256::ZERO; N3];
+        for leaves in samples {
+            let root = solve_sub_dp(&f, H, 0, L, &leaves);
+            let mut jc = [0u128; N2];
+            for m in 0..N2 {
+                let base = m * STRIDE + K * (M_MAX + 1);
+                jc[m] = root[base..=base + M_MAX].iter().sum();
+            }
+            let pmask = sibling_pair_mask(&leaves);
+            let mut acc = [SAcc448::default(); K_POW + 1];
+            eval_orbit_into(&jc, total_f, 1, &sym_tables[pmask], &c_neg, &c_mag16, &mut cur_s, &mut nxt_s, &mut acc);
+            print!("ORBIT leaves={leaves:?} pmask={pmask}");
+            for k in 1..=4 {
+                let bi = BigInt::from_sacc448(acc[k]);
+                let sign = if bi.neg { "-" } else { "+" };
+                let mut hex = String::new();
+                for &limb in bi.mag.0.iter().rev() {
+                    hex.push_str(&format!("{limb:016x}"));
+                }
+                if hex.is_empty() { hex.push('0'); }
+                print!(" m{k}={sign}0x{hex}");
+            }
+            println!();
+            let jc_str: Vec<String> = jc.iter().map(|x| x.to_string()).collect();
+            println!("JC {}", jc_str.join(","));
+        }
+        return;
+    }
 
     // 1. Deterministic uncapped envelope upper bound (Unc+Unc, zero MC!)
     let mut uncap_jc = [0u128; N2];
@@ -1929,13 +1988,45 @@ fn main() {
         println!("--- END EXACT ACCUMULATORS ---");
     }
 
+    // Exact rational verification of occupancy r=1 (ZERO f64!):
+    //   1. Check global_acc[1] brackets exact E_cap(1) = 1 / (C(2048,9) * 376^9) within proved F256 error bound:
+    //      |(-16 * S_1) * 376^9 - 2^256| <= 340_122_240 * |F| * 376^9
+    //   2. Check eval_exact_rational_lb / eval_exact_rational_ub at (h=0, q=1) bracket exact E(1) and alpha * E(1)!
+    const FACT_9: u64 = 362_880;
+    const UPORS_CODE_MOD: u128 = 150_207_149_435_418_497_253_376; // 376^9
+    const UPORS_CODE_LIMIT: u128 = 20_282_409_502_918_992_291_702_492_889_088; // floor(2^104 / 376^9) * 376^9
+    assert_eq!(UPORS_CODE_MOD, 376u128.pow(9));
+    assert_eq!(UPORS_CODE_LIMIT, ((1u128 << 104) / UPORS_CODE_MOD) * UPORS_CODE_MOD);
+    // Exact rational alpha = (9! * C(2048, 9) * LIMIT) / 2^203 (Draft 0.6.0 single-digest FEW_SELECT acceptance factor):
+    let alpha_num = BigUint::from_u64(FACT_9).mul(&BigUint::from_u128(total_all)).mul(&BigUint::from_u128(UPORS_CODE_LIMIT));
+    let alpha_den = BigUint::from_u64(1).shl_bits(203);
+    assert!(alpha_num.cmp_val(&alpha_den) == std::cmp::Ordering::Less);
+
+    let neg_16_s1 = BigInt::from_sacc448(global_acc[1]).negate().shl_bits(4);
+    assert!(!neg_16_s1.neg);
+    let r1_err = BigUint::from_u128(340_122_240u128).mul(&BigUint::from_u128(total_f));
+    let pow2_256 = BigUint::from_u64(1).shl_bits(256);
+    let mod_bu = BigUint::from_u128(UPORS_CODE_MOD);
+    assert!(neg_16_s1.mag.sub(&r1_err).mul(&mod_bu).cmp_val(&pow2_256) != std::cmp::Ordering::Greater, "capped r=1 lower bracket failed");
+    assert!(neg_16_s1.mag.add(&r1_err).mul(&mod_bu).cmp_val(&pow2_256) != std::cmp::Ordering::Less, "capped r=1 upper bracket failed");
+    // Exact rational r=1 identity for raw probability P_raw(1) = alpha / (C(2048,9) * 376^9):
+    let exact_r1_num = BigUint::from_u64(1);
+    let exact_r1_den = BigUint::from_u128(total_all).mul(&mod_bu);
+    let (cap_r1_lb_n, cap_r1_lb_d) = eval_exact_rational_lb(&global_acc, total_all, total_f, 0, 1, 7700);
+    let (cap_r1_ub_n, cap_r1_ub_d) = eval_exact_rational_ub(&global_acc, total_all, total_f, 0, 1);
+    assert!(cap_r1_lb_n.mul(&exact_r1_den).cmp_val(&exact_r1_num.mul(&cap_r1_lb_d)) != std::cmp::Ordering::Greater);
+    assert!(cap_r1_ub_n.mul(&exact_r1_den).cmp_val(&exact_r1_num.mul(&cap_r1_ub_d)) != std::cmp::Ordering::Less);
+    let raw_r1_exact_n = alpha_num.clone();
+    let raw_r1_exact_d = alpha_den.mul(&exact_r1_den);
+    assert!(cap_r1_lb_n.mul(&alpha_num).mul(&raw_r1_exact_d).cmp_val(&raw_r1_exact_n.mul(&cap_r1_lb_d.mul(&alpha_den))) != std::cmp::Ordering::Greater);
+    assert!(cap_r1_ub_n.mul(&alpha_num).mul(&raw_r1_exact_d).cmp_val(&raw_r1_exact_n.mul(&cap_r1_ub_d.mul(&alpha_den))) != std::cmp::Ordering::Less);
+
     let mut m_cap = [0.0f64; K_POW + 1];
     for k in 1..=K_POW { m_cap[k] = global_acc[k].to_f64_scaled(total_f); }
     let cap_r1 = -p_cap * m_cap[1];
-    assert!(((cap_r1 - exact_r1) / exact_r1).abs() < 1e-13, "capped r=1 mismatch: {cap_r1:.12e} vs {exact_r1:.12e}");
     let cap_r2 = p_cap * (2.0 * (-m_cap[1]) + m_cap[2]);
-    println!("[VERIFIED] All-1,614,132-orbits checks: r=1 ({:.6} b == exact {:.6} b), r=2 ({:.4} b).",
-        -cap_r1.log2(), -exact_r1.log2(), -cap_r2.log2());
+    println!("[VERIFIED] Exact rational r=1 checks (ZERO f64): S_1 brackets 1/(C(2048,9)*376^9) and alpha*E_cap(1) brackets P_raw(1); r=1 ({:.6} b), r=2 ({:.4} b).",
+        -cap_r1.log2(), -cap_r2.log2());
 
     println!("\n=== EXACT RATIONAL INTERVAL ALL-ORBITS 3-TERM ENVELOPE UPPER BOUND (ZERO MC, ZERO f64) ===");
     println!("  (h, q)                | Cap+Cap Certified LB / UB         | Unc+Unc Certified LB / UB");
@@ -1998,19 +2089,32 @@ fn main() {
     eval_orbit_with_bases(&uncap_jc, total_all, 1, &sym_tables[0], &l_neg, &l_mag16, 4, 5, 1, 25, &mut cur0, &mut nxt0, &mut uncap_l3_acc);
     let (ulb_n, ulb_d) = eval_exact_rational_lb(&uncap_l3_acc, 1, 1, 48, 1u128 << 48, 1600);
     let unc_sec_ub = certify_bits_ub(&ulb_n, &ulb_d);
-    assert_eq!(unc_sec_ub, 128_0239u32, "Unc+Unc upper security bound mismatch!");
+    assert_eq!(unc_sec_ub, 128_0239u32, "Unc+Unc E upper security bound mismatch!");
 
-    // (b) Cap+Cap exact universal lower bound via u_3(t) <= (1149/1000) * q_C(t) => P_exact >= (1000/1149)^9 * P_u3:
+    // (b) Cap+Cap exact universal lower bound via u_3(t) <= (1149/1000) * q_C(t) => E_exact >= (1000/1149)^9 * E_u3:
     let (clb_n, clb_d) = eval_exact_rational_lb(&global_acc, total_all, total_f, 48, 1u128 << 48, 7700);
     let cap_exact_lb_n = clb_n.mul(&BigUint::pow_u64(1000, 9));
     let cap_exact_lb_d = clb_d.mul(&BigUint::pow_u64(1149, 9));
     let cap_sec_ub = certify_bits_ub(&cap_exact_lb_n, &cap_exact_lb_d);
     let true_gap_lb = 131_7076u32 - unc_sec_ub;
     assert!(true_gap_lb >= 3_6837u32, "true capping gain lower bound unexpectedly small");
+
+    // (c) Actual single-digest RAW probabilities P_raw = alpha * E (multiplying BOTH UB and LB by exact rational alpha!):
+    let (cub_n, cub_d) = eval_exact_rational_ub(&global_acc, total_all, total_f, 48, 1u128 << 48);
+    let (uub_n, uub_d) = eval_exact_rational_ub(&uncap_acc, 1, 1, 48, 1u128 << 48);
+    let raw_unc_lb_bits = certify_bits_lb(&uub_n.mul(&alpha_num), &uub_d.mul(&alpha_den));
+    let raw_unc_ub_bits = certify_bits_ub(&ulb_n.mul(&alpha_num), &ulb_d.mul(&alpha_den));
+    let raw_cap_lb_bits = certify_bits_lb(&cub_n.mul(&alpha_num), &cub_d.mul(&alpha_den));
+    let raw_cap_ub_bits = certify_bits_ub(&cap_exact_lb_n.mul(&alpha_num), &cap_exact_lb_d.mul(&alpha_den));
+    assert!(raw_cap_lb_bits - raw_unc_ub_bits >= 3_6837u32, "raw capping gain lower bound mismatch");
     println!(
-        "[CERTIFIED] Exact two-sided sandwich at (h=48, q=2^48, ZERO MC, ZERO f64):\n  TRUE Unc+Unc in [127.9743 b, {:3}.{:04} b] (width 0.0496 b)\n  TRUE Cap+Cap in [131.7076 b, {:3}.{:04} b] (universal ratio 1149/1000)\n  => PROVED TRUE capping security gain >= +{:1}.{:04} bits (not merely a gap between upper bounds!).",
+        "[CERTIFIED] Exact two-sided sandwich at (h=48, q=2^48, ZERO MC, ZERO f64):\n  Distinct+Code-valid E_unc in [127.9743 b, {:3}.{:04} b] (width 0.0496 b)\n  Distinct+Code-valid E_cap in [131.7076 b, {:3}.{:04} b] (universal ratio 1149/1000)\n  Actual raw digest P_raw,unc = alpha*E_unc in [{:3}.{:04} b, {:3}.{:04} b]\n  Actual raw digest P_raw,cap = alpha*E_cap in [{:3}.{:04} b, {:3}.{:04} b]\n  => PROVED TRUE capping security gain >= +{:1}.{:04} bits (same alpha cancels; not merely a gap between upper bounds!).",
         unc_sec_ub / 10_000, unc_sec_ub % 10_000,
         cap_sec_ub / 10_000, cap_sec_ub % 10_000,
+        raw_unc_lb_bits / 10_000, raw_unc_lb_bits % 10_000,
+        raw_unc_ub_bits / 10_000, raw_unc_ub_bits % 10_000,
+        raw_cap_lb_bits / 10_000, raw_cap_lb_bits % 10_000,
+        raw_cap_ub_bits / 10_000, raw_cap_ub_bits % 10_000,
         true_gap_lb / 10_000, true_gap_lb % 10_000,
     );
 
