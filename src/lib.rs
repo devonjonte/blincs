@@ -49,7 +49,9 @@ use core::error::Error;
 use core::fmt;
 #[cfg(feature = "glitch-hardening")]
 use params::ct_eq_slice;
-use params::{SecretKey, VERIFYING_KEY_LEN as VK_LEN, fail_stop, parse_and_validate_header, verify_core_from_x};
+use params::{
+    BASE_HEADER_LEN, FORS_K, SecretKey, Shape, VERIFYING_KEY_LEN as VK_LEN, fail_stop, parse_and_validate_header, parse_selector, verify_core_from_x,
+};
 
 /// Error returned by streaming signing (`SigningKey::sign_with` / `CompactSigningKey::sign_with_into`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,20 +80,39 @@ impl<E: Error + 'static> Error for SignError<E> {
     }
 }
 
-/// Single-owner pre-release verification gate shared by host `SigningKey` and `#![no_std]`
-/// `CompactSigningKey`: checks optional `glitch-hardening` double-execution equality in constant
-/// time, then runs mandatory `VerifyCore` from `x`, aborting immediately on any detected fault.
-pub(crate) fn finalize_and_verify_sig(sk: &SecretKey, vk: &[u8; VK_LEN], x: &[u8; 32], sig: &[u8], second: Option<&[u8]>) {
+/// Single-owner signing orchestration and pre-release verification gate shared by host
+/// `SigningKey` and `#![no_std]` `CompactSigningKey`.
+///
+/// Writes the 68-byte canonical Volatile `[10, 10, 14]` header (`shape4 || P || R`), parses
+/// `(fors_idx, j)`, runs `sign_body` into the signature body (running a second independent
+/// execution and comparing in constant time when `glitch-hardening` is enabled), and runs
+/// mandatory pre-release `VerifyCore` from `x`, aborting immediately on any detected fault.
+pub(crate) fn assemble_and_verify_sig(
+    sk: &SecretKey,
+    vk: &[u8; VK_LEN],
+    r: &[u8; SALT_LEN],
+    x: &[u8; 32],
+    out: &mut [u8; VOLATILE_SIG_LEN],
+    mut sign_body: impl FnMut(&[u16; FORS_K], u64, &mut [u8]),
+) {
+    let shape = Shape::VOLATILE_10_10_14;
+    let mut write_once = |buf: &mut [u8; VOLATILE_SIG_LEN]| {
+        let (fors_idx, j) = parse_selector(x, shape, 0);
+        buf[0..4].copy_from_slice(&shape.to_bytes());
+        buf[4..36].copy_from_slice(sk.public_seed());
+        buf[36..68].copy_from_slice(r);
+        sign_body(&fors_idx, j, &mut buf[BASE_HEADER_LEN..]);
+    };
+    write_once(out);
     #[cfg(feature = "glitch-hardening")]
-    if let Some(other) = second
-        && !ct_eq_slice(sig, other)
     {
-        fail_stop("BLINCS glitch-hardening double-sign mismatch");
+        let mut second = [0u8; VOLATILE_SIG_LEN];
+        write_once(&mut second);
+        if !ct_eq_slice(out, &second) {
+            fail_stop("BLINCS glitch-hardening double-sign mismatch");
+        }
     }
-    #[cfg(not(feature = "glitch-hardening"))]
-    let _ = second;
-
-    let ok = parse_and_validate_header(sig).is_some_and(|hdr| verify_core_from_x(&sk.pub_on_core(), vk, &hdr, x, sig));
+    let ok = parse_and_validate_header(out).is_some_and(|hdr| verify_core_from_x(&sk.pub_on_core(), vk, &hdr, x, out));
     if !ok {
         fail_stop("BLINCS pre-release VerifyCore check failed");
     }
@@ -99,11 +120,11 @@ pub(crate) fn finalize_and_verify_sig(sk: &SecretKey, vk: &[u8; VK_LEN], x: &[u8
 
 #[cfg(feature = "std")]
 mod host {
-    use super::{Randomness, SEED_LEN, SignError, VK_LEN, VOLATILE_SIG_LEN, VerifyError, VerifyingKey, finalize_and_verify_sig, parse_and_validate_header};
+    use super::{Randomness, SEED_LEN, SignError, VK_LEN, VOLATILE_SIG_LEN, VerifyError, VerifyingKey, assemble_and_verify_sig, parse_and_validate_header};
     use crate::content::{prepare_sign_slice, prepare_sign_stream};
     use crate::few_time::fors_sign_host;
     use crate::one_time::{TopCache, build_top_cache, sign_hypertree_host};
-    use crate::params::{BASE_HEADER_LEN as HDR_LEN, FORS_SECTION_LEN, SALT_LEN, SecretKey, Shape, compute_vk, ensure_init, parse_selector};
+    use crate::params::{FORS_SECTION_LEN, SALT_LEN, SecretKey, Shape, compute_vk, ensure_init};
     use core::fmt;
 
     /// A heap-owned canonical Volatile `[10, 10, 14]` BLINCS wire signature (`5,972` B).
@@ -228,28 +249,13 @@ mod host {
         }
 
         fn assemble_and_verify(&self, r: &[u8; SALT_LEN], x: &[u8; 32]) -> Signature {
-            let out = self.assemble_once(r, x);
-            #[cfg(feature = "glitch-hardening")]
-            let second = self.assemble_once(r, x);
-            #[cfg(feature = "glitch-hardening")]
-            let second_ref: Option<&[u8]> = Some(&second[..]);
-            #[cfg(not(feature = "glitch-hardening"))]
-            let second_ref: Option<&[u8]> = None;
-            finalize_and_verify_sig(&self.sk, &self.vk, x, &out[..], second_ref);
-            Signature(out)
-        }
-
-        fn assemble_once(&self, r: &[u8; SALT_LEN], x: &[u8; 32]) -> Box<[u8; VOLATILE_SIG_LEN]> {
-            let shape = Shape::VOLATILE_10_10_14;
             let mut out: Box<[u8; VOLATILE_SIG_LEN]> = vec![0u8; VOLATILE_SIG_LEN].into_boxed_slice().try_into().expect("fixed length");
-            out[0..4].copy_from_slice(&shape.to_bytes());
-            out[4..36].copy_from_slice(self.sk.public_seed());
-            out[36..68].copy_from_slice(r);
-
-            let (fors_idx, j) = parse_selector(x, shape, 0);
-            let fors_root = fors_sign_host(&self.sk, j, &fors_idx, &mut out[HDR_LEN..HDR_LEN + FORS_SECTION_LEN]);
-            sign_hypertree_host(&self.sk, &self.top_cache, j, fors_root, &mut out[HDR_LEN + FORS_SECTION_LEN..]);
-            out
+            assemble_and_verify_sig(&self.sk, &self.vk, r, x, &mut out, |fors_idx, j, body| {
+                let (fors_out, ht_out) = body.split_at_mut(FORS_SECTION_LEN);
+                let fors_root = fors_sign_host(&self.sk, j, fors_idx, fors_out);
+                sign_hypertree_host(&self.sk, &self.top_cache, j, fors_root, ht_out);
+            });
+            Signature(out)
         }
     }
 }

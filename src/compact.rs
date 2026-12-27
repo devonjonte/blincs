@@ -8,11 +8,11 @@ use crate::content::{prepare_sign_slice, prepare_sign_stream};
 use crate::few_time::fors_sign_compact;
 use crate::one_time::{wots_pk_single, wots_sign_capture_single};
 use crate::params::{
-    BASE_HEADER_LEN, COMPACT_CACHE_LEN, COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, FORS_SECTION_LEN, N, SALT_LEN, SEED_LEN, SecretKey,
-    Shape, VERIFYING_KEY_LEN, VOL_H0, VOL_H1, VOL_H2, VOL_L2_LEAVES, VOLATILE_SIG_LEN, WOTS_LAYER_LEN, compress_at_16, compute_vk, ct_eq, ensure_init,
-    fail_stop, heap_slot, parse_selector, t_ht_node,
+    COMPACT_CACHE_LEN, COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, FORS_SECTION_LEN, N, SALT_LEN, SEED_LEN, SecretKey, Shape,
+    VERIFYING_KEY_LEN, VOL_H0, VOL_H1, VOL_H2, VOL_L2_LEAVES, VOLATILE_SIG_LEN, WOTS_LAYER_LEN, compress_at_16, compute_vk, ct_eq, ensure_init, fail_stop,
+    heap_slot, t_ht_node,
 };
-use crate::{SignError, VerifyingKey, finalize_and_verify_sig};
+use crate::{SignError, VerifyingKey, assemble_and_verify_sig};
 use blake3_servil_core::throughput::Compressor;
 use core::fmt;
 
@@ -215,65 +215,47 @@ impl CompactSigningKey {
     }
 
     fn assemble_and_verify(&self, r: &[u8; SALT_LEN], x: &[u8; 32], out: &mut [u8; VOLATILE_SIG_LEN]) {
-        self.assemble_once(r, x, out);
-        #[cfg(feature = "glitch-hardening")]
-        let mut second = [0u8; VOLATILE_SIG_LEN];
-        #[cfg(feature = "glitch-hardening")]
-        self.assemble_once(r, x, &mut second);
-        #[cfg(feature = "glitch-hardening")]
-        let second_ref: Option<&[u8]> = Some(&second);
-        #[cfg(not(feature = "glitch-hardening"))]
-        let second_ref: Option<&[u8]> = None;
-        finalize_and_verify_sig(&self.sk, &self.vk, x, out, second_ref);
-    }
+        assemble_and_verify_sig(&self.sk, &self.vk, r, x, out, |fors_idx, j, body| {
+            let pub_oc = self.sk.pub_on_core();
+            let mut off = 0;
+            let fors_root = fors_sign_compact(&self.sk, &pub_oc, j, fors_idx, &mut body[off..off + FORS_SECTION_LEN]);
+            off += FORS_SECTION_LEN;
 
-    fn assemble_once(&self, r: &[u8; SALT_LEN], x: &[u8; 32], out: &mut [u8; VOLATILE_SIG_LEN]) {
-        let shape = Shape::VOLATILE_10_10_14;
-        let pub_oc = self.sk.pub_on_core();
-        // Header (68 B): shape4 || P || R
-        out[0..4].copy_from_slice(&shape.to_bytes());
-        out[4..36].copy_from_slice(self.sk.public_seed());
-        out[36..68].copy_from_slice(r);
+            let leaf0 = (j & ((1u64 << VOL_H0) - 1)) as usize;
+            let tree0 = j >> VOL_H0;
+            let leaf1 = (tree0 & ((1u64 << VOL_H1) - 1)) as usize;
+            let tree1 = tree0 >> VOL_H1;
+            let leaf2 = tree1 as usize;
 
-        let (fors_idx, j) = parse_selector(x, shape, 0);
-        let mut off = BASE_HEADER_LEN;
-        let fors_root = fors_sign_compact(&self.sk, &pub_oc, j, &fors_idx, &mut out[off..off + FORS_SECTION_LEN]);
-        off += FORS_SECTION_LEN;
+            // Layer 0 (h = 10)
+            let (wots0, auth0) = body[off..off + WOTS_LAYER_LEN + VOL_H0 * N].split_at_mut(WOTS_LAYER_LEN);
+            let l0_root = self.sign_subtree_compact::<VOL_H0>(&pub_oc, 0, tree0, VOL_H0 as u8, 0, leaf0, &fors_root, wots0, auth0);
+            off += WOTS_LAYER_LEN + VOL_H0 * N;
 
-        let leaf0 = (j & ((1u64 << VOL_H0) - 1)) as usize;
-        let tree0 = j >> VOL_H0;
-        let leaf1 = (tree0 & ((1u64 << VOL_H1) - 1)) as usize;
-        let tree1 = tree0 >> VOL_H1;
-        let leaf2 = tree1 as usize;
+            // Layer 1 (h = 10)
+            let (wots1, auth1) = body[off..off + WOTS_LAYER_LEN + VOL_H1 * N].split_at_mut(WOTS_LAYER_LEN);
+            let l1_root = self.sign_subtree_compact::<VOL_H1>(&pub_oc, 1, tree1, VOL_H1 as u8, 0, leaf1, &l0_root, wots1, auth1);
+            off += WOTS_LAYER_LEN + VOL_H1 * N;
 
-        // Layer 0 (h = 10)
-        let (wots0, auth0) = out[off..off + WOTS_LAYER_LEN + VOL_H0 * N].split_at_mut(WOTS_LAYER_LEN);
-        let l0_root = self.sign_subtree_compact::<VOL_H0>(&pub_oc, 0, tree0, VOL_H0 as u8, 0, leaf0, &fors_root, wots0, auth0);
-        off += WOTS_LAYER_LEN + VOL_H0 * N;
-
-        // Layer 1 (h = 10)
-        let (wots1, auth1) = out[off..off + WOTS_LAYER_LEN + VOL_H1 * N].split_at_mut(WOTS_LAYER_LEN);
-        let l1_root = self.sign_subtree_compact::<VOL_H1>(&pub_oc, 1, tree1, VOL_H1 as u8, 0, leaf1, &l0_root, wots1, auth1);
-        off += WOTS_LAYER_LEN + VOL_H1 * N;
-
-        // Layer 2 (h = 14) using 4 KiB Flash cache (h = 7..=14): rebuild 128-leaf pruned subtree,
-        // verify its root matches the cached h = 7 slot (zero extra hashes), and copy upper
-        // authentication siblings; mandatory pre-release `VerifyCore` verifies the full path and
-        // `H_VK` commitment before the signature can be released.
-        let (wots2, auth2) = out[off..off + WOTS_LAYER_LEN + VOL_H2 * N].split_at_mut(WOTS_LAYER_LEN);
-        let sub_idx = leaf2 >> COMPACT_CACHE_MIN_H;
-        let local_target = leaf2 & (COMPACT_CACHE_SUB_LEAVES - 1);
-        let sub_root = self.sign_subtree_compact::<COMPACT_CACHE_MIN_H>(&pub_oc, 2, 0, VOL_H2 as u8, sub_idx, local_target, &l1_root, wots2, auth2);
-        let cached_sub = self.cache[heap_slot(VOL_H2, COMPACT_CACHE_MIN_H, sub_idx)];
-        if !ct_eq(&sub_root, &cached_sub) {
-            fail_stop("BLINCS CompactSigningKey pruned-subtree cache mismatch");
-        }
-        let mut idx_up = sub_idx;
-        for h in COMPACT_CACHE_MIN_H..VOL_H2 {
-            let sib = self.cache[heap_slot(VOL_H2, h, idx_up ^ 1)];
-            auth2[h * N..(h + 1) * N].copy_from_slice(&sib);
-            idx_up >>= 1;
-        }
+            // Layer 2 (h = 14) using 4 KiB Flash cache (h = 7..=14): rebuild 128-leaf pruned subtree,
+            // verify its root matches the cached h = 7 slot (zero extra hashes), and copy upper
+            // authentication siblings; mandatory pre-release `VerifyCore` verifies the full path and
+            // `H_VK` commitment before the signature can be released.
+            let (wots2, auth2) = body[off..off + WOTS_LAYER_LEN + VOL_H2 * N].split_at_mut(WOTS_LAYER_LEN);
+            let sub_idx = leaf2 >> COMPACT_CACHE_MIN_H;
+            let local_target = leaf2 & (COMPACT_CACHE_SUB_LEAVES - 1);
+            let sub_root = self.sign_subtree_compact::<COMPACT_CACHE_MIN_H>(&pub_oc, 2, 0, VOL_H2 as u8, sub_idx, local_target, &l1_root, wots2, auth2);
+            let cached_sub = self.cache[heap_slot(VOL_H2, COMPACT_CACHE_MIN_H, sub_idx)];
+            if !ct_eq(&sub_root, &cached_sub) {
+                fail_stop("BLINCS CompactSigningKey pruned-subtree cache mismatch");
+            }
+            let mut idx_up = sub_idx;
+            for h in COMPACT_CACHE_MIN_H..VOL_H2 {
+                let sib = self.cache[heap_slot(VOL_H2, h, idx_up ^ 1)];
+                auth2[h * N..(h + 1) * N].copy_from_slice(&sib);
+                idx_up >>= 1;
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -316,6 +298,8 @@ impl CompactSigningKey {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+    #[cfg(test)]
+    use crate::params::parse_selector;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::Command;
 

@@ -2,8 +2,8 @@
 //!
 //! Uses a test-only counting `#[global_allocator]` to prove that after one warm-up call
 //! (populating thread-local FORS and WOTS scratch buffers), signing performs zero internal
-//! scratch allocations (allocating only the returned `Signature` buffer, plus the second
-//! independent buffer when `glitch-hardening` is enabled) and `verify_batch` allocates nothing.
+//! scratch allocations (allocating only the returned `Signature` buffer, even when
+//! `glitch-hardening` is enabled) and `verify_batch` allocates nothing.
 #![cfg(feature = "std")]
 #![allow(unsafe_code)]
 
@@ -66,11 +66,10 @@ fn steady_state_host_sign_and_verify_batch_allocate_no_internal_scratch() {
     let warm = sk.sign_deterministic_kat(&[0x11u8; 32], ctx, msg);
     assert!(vk.verify(ctx, msg, warm.as_bytes()).is_ok());
 
-    // Steady-state sign must allocate only the returned `Signature(Box<[u8]>)`
-    // (plus the second independent pass buffer when `glitch-hardening` is enabled).
-    let expected_sign_allocs = if cfg!(feature = "glitch-hardening") { 2 } else { 1 };
+    // Steady-state sign must allocate only the returned `Signature(Box<[u8; VOLATILE_SIG_LEN]>)`
+    // (the second pass under `glitch-hardening` uses a stack buffer, adding zero heap allocations).
     let (sign_allocs, sig) = count_allocs(|| sk.sign_deterministic_kat(&[0x22u8; 32], ctx, msg));
-    assert_eq!(sign_allocs, expected_sign_allocs, "steady-state sign_hypertree_host must reuse TLS scratch without per-sign Vec allocations");
+    assert_eq!(sign_allocs, 1, "steady-state sign must allocate only the returned Signature");
     assert!(vk.verify(ctx, msg, sig.as_bytes()).is_ok());
 
     // `verify_batch` across >16 signatures must allocate zero heap memory.
