@@ -1,6 +1,6 @@
 //! `#![no_std]` zero-alloc compatibility smoke test for `CompactSigningKey` and `VerifyingKey`.
 
-use blincs::{CompactSigningKey, VOLATILE_SIG_LEN, VerifyingKey};
+use blincs::{CompactSigningKey, InvalidCompactCache, VOLATILE_SIG_LEN, VerifyingKey};
 
 #[test]
 fn no_std_compact_signing_key_roundtrip() {
@@ -12,7 +12,17 @@ fn no_std_compact_signing_key_roundtrip() {
     let vk: VerifyingKey = sk.verifying_key();
     assert_eq!(vk.to_string(), "uohv3ofcqfx4iv6yytddnopk3xnsgi5b7v6ppra");
     assert_eq!("uohv3ofcqfx4iv6yytddnopk3xnsgi5b7v6ppra".parse::<VerifyingKey>().unwrap(), vk);
+
+    let cache = sk.cache_bytes();
+    let restored = CompactSigningKey::from_seed_and_cache(&seed, vk, &cache).unwrap();
+    let mut bad_sentinel = cache;
+    bad_sentinel[0] ^= 0x80;
+    assert_eq!(CompactSigningKey::from_seed_and_cache(&seed, vk, &bad_sentinel).err(), Some(InvalidCompactCache));
+    let mut bad_leaf = cache;
+    bad_leaf[128 * 16] ^= 0x01;
+    assert_eq!(CompactSigningKey::from_seed_and_cache(&seed, vk, &bad_leaf).err(), Some(InvalidCompactCache));
+
     let mut sig = [0u8; VOLATILE_SIG_LEN];
-    sk.sign_into(&opt_rand, ctx, msg, &mut sig);
+    restored.sign_into(&opt_rand, ctx, msg, &mut sig);
     vk.verify(ctx, msg, &sig).unwrap();
 }

@@ -117,13 +117,20 @@ fn compact_signing_key_matches_host_signing_key_bit_for_bit_on_volatile_10_10_14
     assert_eq!(compact.public_seed(), host.public_seed());
     assert_eq!(compact.root(), host.root());
 
-    // Reconstruct from 4 KiB Flash cache (C1 verified) + Clone parity
+    // Reconstruct from 4 KiB Flash cache (C1 + full 127-link upper-tree + sentinel verified) + Clone parity
     let cache = compact.cache_bytes();
     let restored = CompactSigningKey::from_seed_and_cache(&kv.seed, compact.verifying_key(), &cache).unwrap().clone();
-    // Corrupting 1 bit of cache root must fail C1 upfront!
-    let mut bad_cache = cache;
-    bad_cache[16] ^= 0x01; // slot 1 = root
-    assert_eq!(CompactSigningKey::from_seed_and_cache(&kv.seed, compact.verifying_key(), &bad_cache).err(), Some(InvalidCompactCache));
+    // Corrupting ANY slot (sentinel slot 0, root slot 1, intermediate internal nodes, or h=7 leaves)
+    // must be rejected immediately at boot time!
+    for slot in [0usize, 1, 2, 3, 17, 63, 127, 128, 200, 255] {
+        let mut bad_cache = cache;
+        bad_cache[slot * 16] ^= 0x01;
+        assert_eq!(
+            CompactSigningKey::from_seed_and_cache(&kv.seed, compact.verifying_key(), &bad_cache).err(),
+            Some(InvalidCompactCache),
+            "corrupted compact cache slot {slot} must fail from_seed_and_cache upfront"
+        );
+    }
 
     let mut sig_compact = [0u8; VOLATILE_SIG_LEN];
     restored.sign_into(&kv.opt_rand, &kv.ctx, &kv.msg, &mut sig_compact);

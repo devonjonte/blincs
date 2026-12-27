@@ -17,13 +17,15 @@ use blake3_servil_core::throughput::Compressor;
 use core::fmt;
 
 /// Error returned when reconstructing a [`CompactSigningKey`] from a seed and cached top-layer
-/// Merkle nodes whose root commitment `H_VK` does not match the expected [`VerifyingKey`].
+/// Merkle nodes whose root commitment `H_VK` does not match the expected [`VerifyingKey`],
+/// whose unused sentinel slot `cache[0]` is non-zero, or whose internal Merkle links
+/// (`h = 8..=14`) do not authenticate up to `cache[1]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidCompactCache;
 
 impl fmt::Display for InvalidCompactCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("BLINCS compact cache root does not match expected verifying key")
+        f.write_str("BLINCS compact cache failed integrity or root commitment check")
     }
 }
 
@@ -121,8 +123,12 @@ impl CompactSigningKey {
         Self { sk, vk, cache }
     }
 
-    /// Reconstruct a `CompactSigningKey` instantaneously from `(master_seed, verifying_key, cache_bytes)`,
-    /// enforcing Cache Rule **C1** (`H_VK(P, cache[1], shape4) == verifying_key` in constant time).
+    /// Reconstruct a `CompactSigningKey` from `(master_seed, verifying_key, cache_bytes)`,
+    /// enforcing full boot-time cache integrity:
+    /// - sentinel slot `cache[0] == [0; 16]`,
+    /// - Cache Rule **C1** (`H_VK(P, cache[1], shape4) == verifying_key` in constant time), and
+    /// - all `127` internal Merkle parent links (`h = 8..=14`) committing every cached `h = 7`
+    ///   subtree root (`cache[128..=255]`) up to `cache[1]`.
     pub fn from_seed_and_cache(
         master_seed: &[u8; SEED_LEN],
         verifying_key: VerifyingKey,
@@ -135,10 +141,27 @@ impl CompactSigningKey {
         for (slot, chunk) in cache.iter_mut().zip(cache_bytes.chunks_exact(N)) {
             slot.copy_from_slice(chunk);
         }
+        if !ct_eq(&cache[0], &[0u8; N]) {
+            return Err(InvalidCompactCache);
+        }
         let root = cache[1];
         let derived_vk = compute_vk(sk.public_seed(), &root, shape.to_bytes());
         if !ct_eq(&derived_vk, verifying_key.as_bytes()) {
             return Err(InvalidCompactCache);
+        }
+        let pub_oc = sk.pub_on_core();
+        let mut pair = [0u8; 32];
+        for h in (COMPACT_CACHE_MIN_H + 1)..=VOL_H2 {
+            let count = 1usize << (VOL_H2 - h);
+            for u in 0..count {
+                let slot = heap_slot(VOL_H2, h, u);
+                pair[..N].copy_from_slice(&cache[slot * 2]);
+                pair[N..].copy_from_slice(&cache[slot * 2 + 1]);
+                let parent = compress_at_16(&pub_oc, &pair, t_ht_node(2, 0, VOL_H2 as u8, h as u8, u as u64));
+                if !ct_eq(&parent, &cache[slot]) {
+                    return Err(InvalidCompactCache);
+                }
+            }
         }
         Ok(Self { sk, vk: derived_vk, cache })
     }
