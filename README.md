@@ -57,6 +57,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Why `Randomness` Hedges the Platform CSPRNG
+
+Relying solely on the platform CSPRNG (`getrandom` / `getentropy` / `BCryptGenRandom`) is simpler, yet strictly less safe in logical terms and empirically unsafe in historical terms:
+
+- **Logical dominance:** Mixing the platform CSPRNG with an in-process BLAKE3 ratchet and a persistent per-host seed file (`blincs.salt`) can rescue a signer when the platform CSPRNG starts under-seeded at boot, stalls, or repeats after a VM snapshot reset. Conversely, because keyed BLAKE3 derivation preserves full 256-bit entropy whenever *either* input is unpredictable, a stale, copied, or exposed `blincs.salt` file cannot weaken a healthy platform CSPRNG. `blincs.salt` is purely an entropy hedge (separate from cryptographic signing-state tracking).
+- **Historical evidence:** Single-source platform RNG failures repeatedly cause real key compromise — see Ristenpart & Yilek (*When Good Randomness Goes Bad: Virtual Machine Reset Vulnerabilities and Hedging Deployed Cryptography*, EUROCRYPT 2010), Heninger, Durumeric, Wustrow & Halderman (*Mining Your Ps and Qs: Detection of Widespread Weak Keys in Network Devices*, USENIX Security 2012), Lenstra et al. (*Public Keys*, CRYPTO 2012), Bernstein et al. (*Factoring RSA Keys from Certified Smart Cards: Coppersmith in the Wild*, 2013), the Debian OpenSSL PRNG failure (`CVE-2008-0166`), and Android `SecureRandom` ECDSA nonce reuse (2013).
+- **Read-only / embedded hosts:** Environments without writable local storage that provide a hardware TRNG can pass caller-drawn 32-byte randomness directly via `#![no_std]` `CompactSigningKey::sign_into`.
+
 ## Weighted Quorum & Batch Verification (`blincs::quorum` / `blincs_verify::quorum`)
 
 The `quorum` module provides generic weighted-threshold verification (`Threshold::StrictTwoThirds`, `AtLeastTwoThirds`, `StrictMajority`, `AtLeast(NonZeroU128)`), upfront `O(1)` header/duplicate pre-screening, descending-weight scheduling, and dual-direction short-circuiting, alongside a fail-fast `verify_batch` helper and a `#![no_std]` zero-allocation `verify_quorum_no_alloc` entry point.

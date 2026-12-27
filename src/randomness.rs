@@ -325,6 +325,35 @@ struct RatchetState {
 /// reports an error), mixes them into a ratcheting in-memory key (overwriting the key on every
 /// draw for forward secrecy), and derives per-signature randomness. Re-initialize via
 /// [`Randomness::initialize`] in child processes after `fork()` or after restoring a VM snapshot.
+///
+/// # Why `Randomness` hedges the platform CSPRNG (design rationale)
+///
+/// Relying solely on the platform CSPRNG is simpler, yet strictly less safe in logical terms and
+/// empirically unsafe in historical terms:
+///
+/// - **Logical dominance:** Mixing the platform CSPRNG with an in-process BLAKE3 ratchet and a
+///   persistent seed file (`blincs.salt`) can rescue a signer when the platform CSPRNG fails,
+///   stalls, starts under-seeded at boot, or repeats after a VM snapshot rollback, while a stale,
+///   copied, or exposed `blincs.salt` file cannot degrade a working platform CSPRNG (keyed BLAKE3
+///   derivation preserves full 256-bit OS entropy). `blincs.salt` is therefore a pure entropy
+///   hedge, separate from signing-state tracking: restoring or reusing it alongside a healthy OS
+///   CSPRNG causes no key compromise.
+/// - **Historical & empirical evidence:** Platform CSPRNG failures recur across real deployments:
+///   - Ristenpart & Yilek (EUROCRYPT 2010), *"When Good Randomness Goes Bad: Virtual Machine Reset
+///     Vulnerabilities and Hedging Deployed Cryptography"* — proves VM snapshot resets repeat OS
+///     PRNG state and formalizes hedged randomness mixing auxiliary/persistent state.
+///   - Heninger, Durumeric, Wustrow & Halderman (USENIX Security 2012), *"Mining Your Ps and Qs:
+///     Detection of Widespread Weak Keys in Network Devices"* — empirical Internet-wide survey
+///     showing boot-time OS entropy starvation produces duplicate and factorable TLS/SSH keys.
+///   - Lenstra, Hughes, Augier, Bos, Kleinjung & Wachter (CRYPTO 2012), *"Public Keys"*, and
+///     Bernstein, Chang, Cheng, Chou, Heninger, Lange & van Someren (2013), *"Factoring RSA Keys
+///     from Certified Smart Cards: Coppersmith in the Wild"* — independent empirical evidence of
+///     repeated and weak deployed hardware/OS RNGs.
+///   - Production single-source RNG catastrophes including the Debian OpenSSL PRNG bug
+///     (`CVE-2008-0166`) and Android `SecureRandom` ECDSA nonce reuse (2013).
+///
+/// Callers in read-only or bare-metal environments with a dedicated hardware TRNG can supply
+/// caller-drawn per-signature randomness directly through [`crate::CompactSigningKey::sign_into`].
 pub struct Randomness {
     state: Mutex<RatchetState>,
 }
