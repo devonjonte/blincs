@@ -279,12 +279,15 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
         assert_eq!(out_std.rejected_prescreen, 2);
     }
 
-    // verify_batch across 20 valid sigs + 1 tampered sig
+    // verify_batch across 20 valid sigs + 1 tampered sig + malformed header beyond chunk 0
     let batch20: Vec<(VerifyingKey, &[u8])> = (0..20).map(|_| (good_vk, kv.sig.as_slice())).collect();
     assert!(verify_batch(&batch20, &kv.ctx, &kv.msg));
     let mut bad_batch = batch20.clone();
     bad_batch[17].1 = bad_sig.as_slice();
     assert!(!verify_batch(&bad_batch, &kv.ctx, &kv.msg));
+    let mut bad_hdr_tail = batch20;
+    bad_hdr_tail[19].1 = &[0u8; 4];
+    assert!(!verify_batch(&bad_hdr_tail, &kv.ctx, &kv.msg));
 }
 
 #[test]

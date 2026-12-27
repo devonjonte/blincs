@@ -362,19 +362,22 @@ pub fn verify_quorum_no_alloc(
 }
 
 /// Batch-verify a slice of `(VerifyingKey, signature_bytes)` pairs against one `(ctx, msg)`,
-/// returning `true` iff every signature in the batch is valid (short-circuiting on the first
-/// invalid header or invalid cryptographic batch).
+/// returning `true` iff every signature in the batch is valid.
+///
+/// Validates all signature headers upfront in `O(items.len())` before performing any cryptographic
+/// hashing, then evaluates in 16-signature stack-allocated batches with batched on-core `H_VK`
+/// (zero heap allocations), short-circuiting on the first invalid batch.
 pub fn verify_batch(items: &[(VerifyingKey, &[u8])], ctx: &[u8], msg: &[u8]) -> bool {
     ensure_init();
     if ctx.len() > MAX_CTX_LEN {
         return false;
     }
+    if items.iter().any(|&(_, sig)| parse_and_validate_header(sig).is_none()) {
+        return false;
+    }
     let mut vk_blocks = [[0u8; 64]; 16];
     let mut vk_digests = [[0u8; 32]; 16];
     for chunk in items.chunks(16) {
-        if chunk.iter().any(|&(_, sig)| parse_and_validate_header(sig).is_none()) {
-            return false;
-        }
         let n = chunk.len();
         for (i, &(vk, sig)) in chunk.iter().enumerate() {
             let Some(hdr) = parse_and_validate_header(sig) else {

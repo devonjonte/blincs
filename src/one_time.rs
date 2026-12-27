@@ -19,6 +19,8 @@ struct WotsTileScratch {
     mid0: Box<[[u8; N]]>,
     mid1: Box<[[u8; N]]>,
     ctrs: Box<[u64]>,
+    tree_cur: Vec<[u8; N]>,
+    tree_next: Vec<[u8; N]>,
 }
 
 #[cfg(feature = "std")]
@@ -35,6 +37,8 @@ impl WotsTileScratch {
             mid0: vec![[0u8; N]; HOST_WOTS_TILE * 16].into_boxed_slice(),
             mid1: vec![[0u8; N]; HOST_WOTS_TILE * 4].into_boxed_slice(),
             ctrs: vec![0u64; HOST_WOTS_TILE * 16].into_boxed_slice(),
+            tree_cur: Vec::new(),
+            tree_next: Vec::new(),
         }
     }
 
@@ -271,8 +275,17 @@ fn sign_lower_layer_host(
     let (wots_out, auth_out) = layer_out.split_at_mut(WOTS_LAYER_LEN);
     let pos_base = tree << hl;
 
-    let mut cur = vec![[0u8; N]; n_leaves];
     WotsTileScratch::with(|sc| {
+        if sc.tree_cur.len() < n_leaves {
+            sc.tree_cur.resize(n_leaves, [0u8; N]);
+        }
+        let half = n_leaves / 2;
+        if sc.tree_next.len() < half {
+            sc.tree_next.resize(half, [0u8; N]);
+        }
+        // Temporarily take `tree_cur` out of `sc` so `gen_wots_leaves_tile` can borrow `&mut WotsTileScratch`
+        // while writing directly into `tree_cur` with zero heap allocation.
+        let mut cur = core::mem::take(&mut sc.tree_cur);
         let mut start = 0usize;
         while start < n_leaves {
             let take = (n_leaves - start).min(HOST_WOTS_TILE);
@@ -280,25 +293,26 @@ fn sign_lower_layer_host(
             gen_wots_leaves_tile(sc, sk, pub_bulk, pub_oc, layer, pos_base + start as u64, take, cap, &mut cur[start..start + take]);
             start += take;
         }
-    });
 
-    let mut next = vec![[0u8; N]; n_leaves / 2];
-    let mut stride = n_leaves;
-    let mut idx = leaf;
-    let (mut src, mut dst): (&mut [[u8; N]], &mut [[u8; N]]) = (&mut cur, &mut next);
-    for h in 1..=hl {
-        let sib = idx ^ 1;
-        auth_out[(h - 1) * N..h * N].copy_from_slice(&src[sib]);
-        let np = stride / 2;
-        let (pairs, rem) = src[..stride].as_flattened().as_chunks::<32>();
-        debug_assert!(rem.is_empty() && pairs.len() == np);
-        let th = if np >= 64 { pub_bulk } else { pub_oc };
-        th.compress_many_32_sequential_trunc16(pairs, t_ht_node(layer, tree, hl as u8, h as u8, 0), &mut dst[..np]);
-        core::mem::swap(&mut src, &mut dst);
-        stride = np;
-        idx >>= 1;
-    }
-    src[0]
+        let mut stride = n_leaves;
+        let mut idx = leaf;
+        let (mut src, mut dst): (&mut [[u8; N]], &mut [[u8; N]]) = (&mut cur[..n_leaves], &mut sc.tree_next[..half]);
+        for h in 1..=hl {
+            let sib = idx ^ 1;
+            auth_out[(h - 1) * N..h * N].copy_from_slice(&src[sib]);
+            let np = stride / 2;
+            let (pairs, rem) = src[..stride].as_flattened().as_chunks::<32>();
+            debug_assert!(rem.is_empty() && pairs.len() == np);
+            let th = if np >= 64 { pub_bulk } else { pub_oc };
+            th.compress_many_32_sequential_trunc16(pairs, t_ht_node(layer, tree, hl as u8, h as u8, 0), &mut dst[..np]);
+            core::mem::swap(&mut src, &mut dst);
+            stride = np;
+            idx >>= 1;
+        }
+        let root = src[0];
+        sc.tree_cur = cur;
+        root
+    })
 }
 
 /// Sign the entire Volatile hypertree (`d` layers) using `top_cache` for layer `d - 1`,
