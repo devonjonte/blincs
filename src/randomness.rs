@@ -1,4 +1,4 @@
-use crate::params::{N, ensure_init, wipe_bytes};
+use crate::params::{N, ensure_init};
 use blake3_servil_core::{Mode, convenience};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -311,13 +311,6 @@ struct RatchetState {
     run_key: [u8; 32],
     keygen_key: [u8; 32],
     count: u64,
-}
-
-impl Drop for RatchetState {
-    fn drop(&mut self) {
-        wipe_bytes(&mut self.run_key);
-        wipe_bytes(&mut self.keygen_key);
-    }
 }
 
 /// Thread-safe (`Send + Sync`) per-process signer randomness handle backed by a private 32-byte

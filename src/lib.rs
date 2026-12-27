@@ -60,7 +60,7 @@ use core::error::Error;
 use core::fmt;
 #[cfg(feature = "glitch-hardening")]
 use params::ct_eq_slice;
-use params::{SecretKey, VERIFYING_KEY_LEN as VK_LEN, parse_and_validate_header, verify_core_from_x, wipe_bytes};
+use params::{SecretKey, VERIFYING_KEY_LEN as VK_LEN, fail_stop, parse_and_validate_header, verify_core_from_x};
 
 /// Error returned by streaming signing (`SigningKey::sign_with` / `CompactSigningKey::sign_with_into`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,25 +91,20 @@ impl<E: Error + 'static> Error for SignError<E> {
 
 /// Single-owner pre-release verification gate shared by host `SigningKey` and `#![no_std]`
 /// `CompactSigningKey`: checks optional `glitch-hardening` double-execution equality in constant
-/// time, then runs mandatory `VerifyCore` from `x`, wiping output buffer(s) before panicking on
-/// any fault.
-pub(crate) fn finalize_and_verify_sig(sk: &SecretKey, vk: &[u8; VK_LEN], x: &[u8; 32], sig: &mut [u8], second: Option<&mut [u8]>) {
+/// time, then runs mandatory `VerifyCore` from `x`, aborting immediately on any detected fault.
+pub(crate) fn finalize_and_verify_sig(sk: &SecretKey, vk: &[u8; VK_LEN], x: &[u8; 32], sig: &[u8], second: Option<&[u8]>) {
     #[cfg(feature = "glitch-hardening")]
-    if let Some(other) = second {
-        let equal = ct_eq_slice(sig, other);
-        wipe_bytes(other);
-        if !equal {
-            wipe_bytes(sig);
-            panic!("BLINCS glitch-hardening double-sign mismatch");
-        }
+    if let Some(other) = second
+        && !ct_eq_slice(sig, other)
+    {
+        fail_stop("BLINCS glitch-hardening double-sign mismatch");
     }
     #[cfg(not(feature = "glitch-hardening"))]
     let _ = second;
 
     let ok = parse_and_validate_header(sig).is_some_and(|hdr| verify_core_from_x(&sk.pub_on_core(), vk, &hdr, x, sig));
     if !ok {
-        wipe_bytes(sig);
-        panic!("BLINCS pre-release VerifyCore check failed");
+        fail_stop("BLINCS pre-release VerifyCore check failed");
     }
 }
 
@@ -297,14 +292,14 @@ mod host {
         }
 
         fn assemble_and_verify(&self, r: &[u8; SALT_LEN], x: &[u8; 32]) -> Signature {
-            let mut out = self.assemble_once(r, x);
+            let out = self.assemble_once(r, x);
             #[cfg(feature = "glitch-hardening")]
-            let mut second = self.assemble_once(r, x);
+            let second = self.assemble_once(r, x);
             #[cfg(feature = "glitch-hardening")]
-            let second_ref: Option<&mut [u8]> = Some(&mut second);
+            let second_ref: Option<&[u8]> = Some(&second);
             #[cfg(not(feature = "glitch-hardening"))]
-            let second_ref: Option<&mut [u8]> = None;
-            finalize_and_verify_sig(&self.sk, &self.vk, x, &mut out, second_ref);
+            let second_ref: Option<&[u8]> = None;
+            finalize_and_verify_sig(&self.sk, &self.vk, x, &out, second_ref);
             Signature(out)
         }
 

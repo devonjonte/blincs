@@ -72,21 +72,29 @@ pub(crate) const fn validate_host_shape(shape: Shape) -> Result<(), InvalidHostS
     Ok(())
 }
 
-/// Best-effort in-memory secret byte wipe without `unsafe` or external crates.
+/// Crash-only fail-stop termination for detected runtime faults (corrupted cache, failed
+/// pre-release `VerifyCore`, or `glitch-hardening` mismatch).
 ///
-/// Overwrites `buf` with zeros and passes the mutable slice through `core::hint::black_box` to
-/// discourage dead-store elimination on heap/TLS buffers. Note: without `unsafe` volatile writes
-/// or hardware memory encryption, compiler register/stack spills are not guaranteed to be erased.
-#[inline]
-pub(crate) fn wipe_bytes(buf: &mut [u8]) {
-    buf.fill(0);
-    core::hint::black_box(buf);
-}
-
-/// Best-effort wipe of a slice of 16-byte secret nodes.
-#[inline]
-pub(crate) fn wipe_nodes(nodes: &mut [[u8; N]]) {
-    wipe_bytes(nodes.as_flattened_mut());
+/// Under `std`, writes a diagnostic line to stderr and terminates immediately via
+/// `std::process::abort()` so corrupted state can never be unwound or continued via
+/// `catch_unwind`. Under `#![no_std]`, panics so bare-metal `panic = "abort"` builds trap
+/// immediately.
+#[cold]
+#[inline(never)]
+pub(crate) fn fail_stop(msg: &str) -> ! {
+    #[cfg(feature = "std")]
+    {
+        use std::io::Write;
+        let mut stderr = std::io::stderr();
+        let _ = stderr.write_all(msg.as_bytes());
+        let _ = stderr.write_all(b"\n");
+        let _ = stderr.flush();
+        std::process::abort()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        panic!("{msg}")
+    }
 }
 
 /// Canonical Volatile `[10, 10, 14]` layer heights derived from [`Shape::VOLATILE_10_10_14`].
@@ -111,8 +119,6 @@ pub(crate) const fn heap_slot(hl: usize, h: usize, u: usize) -> usize {
 }
 
 /// Shape-bound working keys derived deterministically from `(master_seed, shape4)` via `0xE:4/1/0`.
-///
-/// Clears `master_seed`, `sk_tree`, and `sk_prf` on drop via best-effort [`wipe_bytes`].
 #[derive(Clone)]
 pub(crate) struct SecretKey {
     master_seed: [u8; SEED_LEN],
@@ -120,14 +126,6 @@ pub(crate) struct SecretKey {
     p: [u8; KEY_LEN],
     sk_tree: [u8; KEY_LEN],
     sk_prf: [u8; KEY_LEN],
-}
-
-impl Drop for SecretKey {
-    fn drop(&mut self) {
-        wipe_bytes(&mut self.master_seed);
-        wipe_bytes(&mut self.sk_tree);
-        wipe_bytes(&mut self.sk_prf);
-    }
 }
 
 impl SecretKey {

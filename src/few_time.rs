@@ -2,7 +2,7 @@
 //! `45,056` leaves total, `2,288` B global level-major wire payload) + 4-call `Fold11` (`4+4+3->3->1`).
 
 use crate::compact::MerkleStack;
-use crate::params::{FORS_A, FORS_K, FORS_SECTION_LEN, FORS_T, N, SecretKey, fold11, t_fors_leaf, t_fors_node, wipe_nodes};
+use crate::params::{FORS_A, FORS_K, FORS_SECTION_LEN, FORS_T, N, SecretKey, fold11, t_fors_leaf, t_fors_node};
 use blake3_servil_core::throughput::Compressor;
 #[cfg(feature = "std")]
 use std::cell::RefCell;
@@ -40,10 +40,7 @@ impl ForsTreeScratch {
         FORS_SCRATCH.with(|cell| {
             let mut slot = cell.borrow_mut();
             let s = slot.get_or_insert_with(Self::new);
-            let res = f(s);
-            // Best-effort wipe of secret FORS leaf preimages before releasing TLS scratch.
-            wipe_nodes(&mut s.raw);
-            res
+            f(s)
         })
     }
 }
@@ -170,7 +167,6 @@ pub(crate) fn fors_sign_compact(sk: &SecretKey, pub_oc: &Compressor, j: u64, for
         }
         roots[i] = stack.root();
     }
-    wipe_nodes(&mut raw4);
 
     fold11(pub_oc, j, &roots)
 }

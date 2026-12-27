@@ -45,6 +45,20 @@ CONTROLS = [
         "    let _ = (len1, len2, d_salt1, d_salt2);",
         ["--test", "integration"],
     ),
+    (
+        "CompactSigningKey::from_seed_and_cache verifies all 127 internal Merkle parent links",
+        "src/compact.rs",
+        "                if !ct_eq(&parent, &cache[slot]) {\n                    return Err(InvalidCompactCache);\n                }",
+        "                let _ = (&parent, &cache[slot]);",
+        ["--test", "integration"],
+    ),
+    (
+        "Detected C1/C2/C3 runtime cache faults abort instead of unwinding",
+        "src/params.rs",
+        "        std::process::abort()",
+        "        panic!(\"{msg}\")",
+        ["--lib", "compact::tests::compact_c2_fault_aborts_without_unwinding"],
+    ),
 ]
 
 

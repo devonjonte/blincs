@@ -10,7 +10,7 @@ use crate::one_time::{wots_pk_single, wots_sign_capture_single};
 use crate::params::{
     BASE_HEADER_LEN, COMPACT_CACHE_LEN, COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, FORS_SECTION_LEN, KEY_LEN, N, SALT_LEN, SEED_LEN,
     SecretKey, Shape, VERIFYING_KEY_LEN, VOL_H0, VOL_H1, VOL_H2, VOL_L2_LEAVES, VOLATILE_SIG_LEN, WOTS_LAYER_LEN, compress_at_16, compute_vk, ct_eq,
-    ensure_init, heap_slot, parse_selector, t_ht_node,
+    ensure_init, fail_stop, heap_slot, parse_selector, t_ht_node,
 };
 use crate::{SignError, VerifyingKey, finalize_and_verify_sig};
 use blake3_servil_core::throughput::Compressor;
@@ -208,10 +208,10 @@ impl CompactSigningKey {
     /// Sign `(ctx, message)` into caller-owned `out` (`5,972` B, `0 B` heap), enforcing C1, C2,
     /// C3, and mandatory pre-release `VerifyCore` (plus double execution under `glitch-hardening`).
     ///
-    /// Note: `out` is populated in place before final pre-release `VerifyCore` verification (which
-    /// verifies signature reconstruction and `H_VK` commitment from `x`). If pre-release
-    /// verification or glitch-hardening comparison detects a fault, `out` is wiped to zeros before
-    /// panicking so unverified signature bytes are not left in the caller buffer.
+    /// Crash-only fail-stop: any detected C1/C2/C3, `VerifyCore`, or `glitch-hardening` fault
+    /// aborts execution immediately (`std::process::abort()` under `std`, panic/trap under
+    /// `#![no_std]`). Production callers should build with `panic = "abort"`, never wrap signing
+    /// in `catch_unwind`, and treat `out` as unspecified if a call terminates abnormally.
     pub fn sign_into(&self, opt_rand: &[u8; SALT_LEN], ctx: &[u8], message: &[u8], out: &mut [u8; VOLATILE_SIG_LEN]) {
         let (r, _d_msg, x) = prepare_sign_slice(&self.sk, &self.vk, opt_rand, ctx, message);
         self.assemble_and_verify(&r, &x, out);
@@ -219,8 +219,7 @@ impl CompactSigningKey {
 
     /// Two-pass streaming sign into caller-owned `out` (`5,972` B, `0 B` heap).
     ///
-    /// Same in-place buffer semantics as [`Self::sign_into`]: `out` is wiped before panicking on
-    /// any pre-release `VerifyCore` or `glitch-hardening` failure.
+    /// Shares the crash-only fail-stop contract of [`Self::sign_into`].
     pub fn sign_with_into<E>(
         &self,
         opt_rand: &[u8; SALT_LEN],
@@ -240,9 +239,9 @@ impl CompactSigningKey {
         #[cfg(feature = "glitch-hardening")]
         self.assemble_once(r, x, &mut second);
         #[cfg(feature = "glitch-hardening")]
-        let second_ref: Option<&mut [u8]> = Some(&mut second);
+        let second_ref: Option<&[u8]> = Some(&second);
         #[cfg(not(feature = "glitch-hardening"))]
-        let second_ref: Option<&mut [u8]> = None;
+        let second_ref: Option<&[u8]> = None;
         finalize_and_verify_sig(&self.sk, &self.vk, x, out, second_ref);
     }
 
@@ -283,14 +282,18 @@ impl CompactSigningKey {
         let local_target = leaf2 & (COMPACT_CACHE_SUB_LEAVES - 1);
         let sub_root = self.sign_subtree_compact::<COMPACT_CACHE_MIN_H>(&pub_oc, 2, 0, VOL_H2 as u8, sub_idx, local_target, &l1_root, wots2, auth2);
         let cached_sub = self.cache[heap_slot(VOL_H2, COMPACT_CACHE_MIN_H, sub_idx)];
-        assert!(ct_eq(&sub_root, &cached_sub), "BLINCS CompactSigningKey C2 pruned-subtree mismatch");
+        if !ct_eq(&sub_root, &cached_sub) {
+            fail_stop("BLINCS CompactSigningKey C2 pruned-subtree mismatch");
+        }
         let mut idx_up = sub_idx;
         for h in COMPACT_CACHE_MIN_H..VOL_H2 {
             let sib = self.cache[heap_slot(VOL_H2, h, idx_up ^ 1)];
             auth2[h * N..(h + 1) * N].copy_from_slice(&sib);
             idx_up >>= 1;
         }
-        assert!(ct_eq(&compute_vk(self.sk.public_seed(), &self.cache[1], shape.to_bytes()), &self.vk), "BLINCS CompactSigningKey C1 root binding mismatch");
+        if !ct_eq(&compute_vk(self.sk.public_seed(), &self.cache[1], shape.to_bytes()), &self.vk) {
+            fail_stop("BLINCS CompactSigningKey C1 root binding mismatch");
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -327,5 +330,42 @@ impl CompactSigningKey {
             );
         }
         stack.root()
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::process::Command;
+
+    #[test]
+    #[ignore]
+    fn child_c2_fault_aborts() {
+        let seed = [0x42u8; SEED_LEN];
+        let opt_rand = [0x77u8; SALT_LEN];
+        let ctx = b"vnext-canon";
+        let msg = b"BLINCS vNext Option 3 Volatile [10,10,14] canonical KAT";
+        let mut sk = CompactSigningKey::from_seed(&seed);
+        let (_, _, x) = prepare_sign_slice(&sk.sk, &sk.vk, &opt_rand, ctx, msg);
+        let (_, j) = parse_selector(&x, Shape::VOLATILE_10_10_14, 0);
+        let leaf2 = (j >> (VOL_H0 + VOL_H1)) as usize;
+        let sub_idx = leaf2 >> COMPACT_CACHE_MIN_H;
+        sk.cache[heap_slot(VOL_H2, COMPACT_CACHE_MIN_H, sub_idx)][0] ^= 0x80;
+        let mut out = [0u8; VOLATILE_SIG_LEN];
+        // Crash-only fail-stop must abort the process rather than unwinding into catch_unwind.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            sk.sign_into(&opt_rand, ctx, msg, &mut out);
+        }));
+    }
+
+    #[test]
+    fn compact_c2_fault_aborts_without_unwinding() {
+        let exe = std::env::current_exe().expect("test binary path");
+        let output =
+            Command::new(exe).args(["--exact", "compact::tests::child_c2_fault_aborts", "--ignored", "--nocapture"]).output().expect("spawn fail-stop child");
+        assert!(!output.status.success(), "C2 cache fault must abort the process rather than unwind into catch_unwind");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("BLINCS CompactSigningKey C2 pruned-subtree mismatch"), "unexpected child stderr: {stderr}");
     }
 }
