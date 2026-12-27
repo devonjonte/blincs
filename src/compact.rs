@@ -13,7 +13,7 @@ use crate::params::{
     ensure_init, heap_slot, parse_selector, t_ht_node,
 };
 use crate::{SignError, VerifyingKey, finalize_and_verify_sig};
-use blake3_servil_core::throughput::TreeHasher;
+use blake3_servil_core::throughput::Compressor;
 use core::fmt;
 
 /// Error returned when reconstructing a [`CompactSigningKey`] from a seed and cached top-layer
@@ -44,7 +44,7 @@ impl<const H: usize> MerkleStack<H> {
     #[inline(always)]
     pub(crate) fn push(
         &mut self,
-        pub_oc: &TreeHasher,
+        pub_oc: &Compressor,
         local_idx: usize,
         mut node: [u8; N],
         parent_ctr: impl Fn(usize, usize) -> u64,
@@ -273,7 +273,7 @@ impl CompactSigningKey {
     #[allow(clippy::too_many_arguments)]
     fn sign_subtree_compact<const SUB_H: usize>(
         &self,
-        pub_oc: &TreeHasher,
+        pub_oc: &Compressor,
         layer: u8,
         tree: u64,
         full_hl: u8,

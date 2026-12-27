@@ -36,7 +36,7 @@ mod verify_core;
 
 use blake3_servil_core::Mode;
 use blake3_servil_core::convenience::Hasher;
-use blake3_servil_core::throughput::TreeHasher;
+use blake3_servil_core::throughput::Compressor;
 use core::fmt;
 use core::str::FromStr;
 
@@ -131,7 +131,7 @@ impl VerifyingKey {
         }
         let hdr = verify_core::parse_and_validate_header(signature).ok_or(VerifyError::InvalidHeader)?;
         verify_core::ensure_init();
-        let pub_th = TreeHasher::new(Mode::Keyed(&hdr.p)).on_this_core();
+        let pub_th = Compressor::new(Mode::Keyed(&hdr.p)).on_this_core();
         let k_msg = verify_core::derive_k_msg(&pub_th, &self.0, &hdr.r, hdr.shape, hdr.e_hi);
         let hasher = verify_core::framed_hasher::<0>(&k_msg, ctx, None);
         Ok(Verifier { vk: self.0, hdr, pub_th, hasher, signature })
@@ -174,7 +174,7 @@ impl fmt::Display for VerifyingKey {
 pub struct Verifier<'a> {
     vk: [u8; VERIFYING_KEY_LEN],
     hdr: verify_core::ParsedHeader,
-    pub_th: TreeHasher,
+    pub_th: Compressor,
     hasher: Hasher,
     signature: &'a [u8],
 }

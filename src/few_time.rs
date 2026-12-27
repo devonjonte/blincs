@@ -3,7 +3,7 @@
 
 use crate::compact::MerkleStack;
 use crate::params::{FORS_A, FORS_K, FORS_SECTION_LEN, FORS_T, N, SecretKey, fold11, t_fors_leaf, t_fors_node, wipe_nodes};
-use blake3_servil_core::throughput::TreeHasher;
+use blake3_servil_core::throughput::Compressor;
 #[cfg(feature = "std")]
 use std::cell::RefCell;
 
@@ -134,7 +134,7 @@ pub(crate) fn fors_sign_host(sk: &SecretKey, j: u64, fors_idx: &[u16; FORS_K], f
 /// Zero-allocation `#![no_std]` binary FORS signer (`~400 B` stack): streams 4 leaves at a time
 /// (`2 x 32 B` folded Dual PRF calls) through a 12-slot `MerkleStack<12>`, producing bit-exact
 /// level-major `fors_out` (`2,288` B) and returning `val_0 = Fold11(roots)`.
-pub(crate) fn fors_sign_compact(sk: &SecretKey, pub_oc: &TreeHasher, j: u64, fors_idx: &[u16; FORS_K], fors_out: &mut [u8]) -> [u8; N] {
+pub(crate) fn fors_sign_compact(sk: &SecretKey, pub_oc: &Compressor, j: u64, fors_idx: &[u16; FORS_K], fors_out: &mut [u8]) -> [u8; N] {
     assert_eq!(fors_out.len(), FORS_SECTION_LEN);
     let mut roots = [[0u8; N]; FORS_K];
     let mut raw4 = [[0u8; N]; 4];

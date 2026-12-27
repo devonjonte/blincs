@@ -2,7 +2,7 @@
 //! (strictly Volatile side: `has_e_hi = false`; unified verifier in `blincs-verify` handles all shapes).
 
 use blake3_servil_core::Mode;
-use blake3_servil_core::throughput::TreeHasher;
+use blake3_servil_core::throughput::Compressor;
 
 #[cfg(feature = "glitch-hardening")]
 pub(crate) use blincs_verify::__internal::ct_eq_slice;
@@ -136,7 +136,7 @@ impl SecretKey {
     pub(crate) fn derive(master_seed: [u8; SEED_LEN], shape: Shape) -> Self {
         assert!(!shape.has_e_hi(), "Volatile signer requires has_e_hi == false");
         ensure_init();
-        let ms_th = TreeHasher::new(Mode::Keyed(&master_seed)).on_this_core();
+        let ms_th = Compressor::new(Mode::Keyed(&master_seed)).on_this_core();
         let s4 = shape.to_bytes();
         let p = *ms_th.compress_at(&s4, T_PK_SEED).as_bytes();
         let mut p_s4 = [0u8; 36];
@@ -164,18 +164,18 @@ impl SecretKey {
 
     #[cfg(feature = "std")]
     #[inline]
-    pub(crate) fn pub_bulk(&self) -> TreeHasher {
-        TreeHasher::new(Mode::Keyed(&self.p))
+    pub(crate) fn pub_bulk(&self) -> Compressor {
+        Compressor::new(Mode::Keyed(&self.p))
     }
 
     #[inline]
-    pub(crate) fn pub_on_core(&self) -> TreeHasher {
-        TreeHasher::new(Mode::Keyed(&self.p)).on_this_core()
+    pub(crate) fn pub_on_core(&self) -> Compressor {
+        Compressor::new(Mode::Keyed(&self.p)).on_this_core()
     }
 
     #[inline]
-    fn sk_tree_hasher(&self, bulk: bool) -> TreeHasher {
-        let th = TreeHasher::new(Mode::Keyed(&self.sk_tree));
+    fn sk_tree_hasher(&self, bulk: bool) -> Compressor {
+        let th = Compressor::new(Mode::Keyed(&self.sk_tree));
         if bulk { th } else { th.on_this_core() }
     }
 
@@ -185,7 +185,7 @@ impl SecretKey {
     /// `R = thash(sk_prf, D_salt || opt_rand, 0x2:0, 32)`
     pub(crate) fn derive_salt_slice(&self, opt_rand: &[u8; SALT_LEN], ctx: &[u8], message: &[u8]) -> [u8; SALT_LEN] {
         assert!(ctx.len() <= MAX_CTX_LEN, "BLINCS context exceeds 255 bytes");
-        let prf_th = TreeHasher::new(Mode::Keyed(&self.sk_prf)).on_this_core();
+        let prf_th = Compressor::new(Mode::Keyed(&self.sk_prf)).on_this_core();
         let k_in = *prf_th.compress_at(opt_rand, T_H_SALT_IN).as_bytes();
         let d_salt = hash_framed_slice::<8>(&k_in, ctx, message);
         self.finalize_salt_from_d_salt(&prf_th, &d_salt, opt_rand)
@@ -194,13 +194,13 @@ impl SecretKey {
     /// Derive `K_in = thash(sk_prf, opt_rand, 0x3:0, 32)` for streaming 2-pass `HPRF`.
     #[inline]
     pub(crate) fn derive_k_in(&self, opt_rand: &[u8; SALT_LEN]) -> [u8; KEY_LEN] {
-        let prf_th = TreeHasher::new(Mode::Keyed(&self.sk_prf)).on_this_core();
+        let prf_th = Compressor::new(Mode::Keyed(&self.sk_prf)).on_this_core();
         *prf_th.compress_at(opt_rand, T_H_SALT_IN).as_bytes()
     }
 
     /// Finalize `R = thash(sk_prf, D_salt || opt_rand, 0x2:0, 32)`.
     #[inline]
-    pub(crate) fn finalize_salt_from_d_salt(&self, prf_th: &TreeHasher, d_salt: &[u8; 32], opt_rand: &[u8; SALT_LEN]) -> [u8; SALT_LEN] {
+    pub(crate) fn finalize_salt_from_d_salt(&self, prf_th: &Compressor, d_salt: &[u8; 32], opt_rand: &[u8; SALT_LEN]) -> [u8; SALT_LEN] {
         let mut blk64 = [0u8; 64];
         blk64[0..32].copy_from_slice(d_salt);
         blk64[32..64].copy_from_slice(opt_rand);
@@ -210,7 +210,7 @@ impl SecretKey {
     /// Finalize `R` from `(d_salt, opt_rand)` creating an on-core `sk_prf` hasher.
     #[inline]
     pub(crate) fn finalize_salt(&self, d_salt: &[u8; 32], opt_rand: &[u8; SALT_LEN]) -> [u8; SALT_LEN] {
-        let prf_th = TreeHasher::new(Mode::Keyed(&self.sk_prf)).on_this_core();
+        let prf_th = Compressor::new(Mode::Keyed(&self.sk_prf)).on_this_core();
         self.finalize_salt_from_d_salt(&prf_th, d_salt, opt_rand)
     }
 

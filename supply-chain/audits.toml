@@ -22,8 +22,20 @@ criteria = "agent-safe-to-deploy"
 version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
 notes = "Published from servil-software-factory/BLAKE3@4fd4930a (tag v0.20.0+blake3-fe0acd928abee9e8997d74321e5a7ed944fb6a87e2ded43b677803d089d38ac1): Tier 1 Windows x86-64 + Linux/macOS AArch64 & x86-64 + Tier 2 RISC-V RVV/Zvkb & Cortex-M, Z3-proved assembly kernels, 20/20 CI PASS, byte-identical .crate verified, two-family high-reasoning audit PASS."
 
+[[audits.blake3-servil-core]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
+notes = "First-party Servil Software Factory release v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1 (commit 77d512d33316; byte-reproducible .crate SHA-256 b7173f591124b0ee96a21fb6375b0ed80b3dddab4274fb6a815f429bbdaa07c9, BLAKE3 8519988880cf4e958803853c84e7691e5d294c56b9cd57f7f3927fc056433c9e): separated Compressor API, 4.8x SME2 counter-tweak overlap, -298.2 KiB x86-64 cold .text, Tier 2 Intel macOS & FreeBSD/OpenBSD/NetBSD, Lean 4 Rust-to-C2SP API proofs, 20/20 Z3 long-proofs, 28/28 CI, 68 pre-registered two-family security audit runs (0 Critical/0 High remaining)."
+
 [[audits.blake3-servil-version]]
 who = "John Servil <johnservil@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
 notes = "Single-file version constant crate published from servil-software-factory/BLAKE3@4fd4930a (tag v0.20.0+blake3-fe0acd928abee9e8997d74321e5a7ed944fb6a87e2ded43b677803d089d38ac1); #![no_std], zero unsafe, zero dependencies."
+
+[[audits.blake3-servil-version]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
+notes = "Single-file version constant crate published from servil-software-factory/BLAKE3@f54c170a (tag v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1; byte-reproducible .crate SHA-256 bb05a352a9cf0b5d22e9b0ab8ec3ceffa74c79e789070dff543f46cf61cd4eb0, BLAKE3 b469e64e5c77f796d7e63b7611459eec1f1b8113cb6c61577427f2aed612c0a8); #![no_std], zero unsafe, zero dependencies."

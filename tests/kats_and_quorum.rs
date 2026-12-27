@@ -286,3 +286,16 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
     bad_batch[17].1 = bad_sig.as_slice();
     assert!(!verify_batch(&bad_batch, &kv.ctx, &kv.msg));
 }
+
+#[test]
+fn blake3_0210_compressor_api_and_tamper_rejection() {
+    use blake3_servil_core::throughput::Compressor;
+    use blake3_servil_core::{Mode, initialize};
+    initialize();
+    let key = [0x42u8; 32];
+    let comp = Compressor::new(Mode::Keyed(&key)).on_this_core();
+    let got = blincs_verify::__internal::compress_at_16(&comp, b"blincs-0210", 7);
+    let full = comp.compress_at(b"blincs-0210", 7);
+    assert_eq!(got, full.as_bytes()[..16]);
+    assert_ne!(got, blincs_verify::__internal::compress_at_16(&comp, b"blincs-0210", 8));
+}

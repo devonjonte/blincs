@@ -5,7 +5,7 @@
 use crate::params::{N, SecretKey, WOTS_LAYER_LEN, WOTS_LEN, WOTS_STEPS, quadfold64, t_wots_chain, wipe_nodes, wots_mt_unrank};
 #[cfg(feature = "std")]
 use crate::params::{Shape, VERIFYING_KEY_LEN, compute_vk, ct_eq, heap_slot, t_ht_node, t_wots_fold, walk_ht_path};
-use blake3_servil_core::throughput::TreeHasher;
+use blake3_servil_core::throughput::Compressor;
 #[cfg(feature = "std")]
 use std::cell::RefCell;
 
@@ -77,7 +77,7 @@ impl TopCache {
     /// (`H_VK(P, cache[1], shape4) == expected_vk`) and C3 (extracted path hashes to `cache[1]`).
     pub(crate) fn auth_verified(
         &self,
-        pub_oc: &TreeHasher,
+        pub_oc: &Compressor,
         p: &[u8; 32],
         shape: Shape,
         layer: u8,
@@ -102,7 +102,7 @@ impl TopCache {
 
 /// Advance all 64 WOTS-MT chains in `cur` from step `0` to `4` for `(layer, pos)`, capturing
 /// each signature chain element at `cut = 4 - v[c]` into `sig_out`.
-fn wots_advance_and_capture(pub_oc: &TreeHasher, layer: u8, pos: u64, digest: &[u8; N], cur: &mut [[u8; N]], sig_out: &mut [u8]) {
+fn wots_advance_and_capture(pub_oc: &Compressor, layer: u8, pos: u64, digest: &[u8; N], cur: &mut [[u8; N]], sig_out: &mut [u8]) {
     debug_assert_eq!(cur.len(), WOTS_LEN);
     debug_assert_eq!(sig_out.len(), WOTS_LAYER_LEN);
     let v = wots_mt_unrank(digest);
@@ -133,8 +133,8 @@ fn wots_advance_and_capture(pub_oc: &TreeHasher, layer: u8, pos: u64, digest: &[
 fn gen_wots_leaves_tile(
     sc: &mut WotsTileScratch,
     sk: &SecretKey,
-    pub_bulk: &TreeHasher,
-    pub_oc: &TreeHasher,
+    pub_bulk: &Compressor,
+    pub_oc: &Compressor,
     layer: u8,
     pos_start: u64,
     count: usize,
@@ -257,8 +257,8 @@ pub(crate) fn build_top_cache(sk: &SecretKey) -> TopCache {
 #[allow(clippy::too_many_arguments)]
 fn sign_lower_layer_host(
     sk: &SecretKey,
-    pub_bulk: &TreeHasher,
-    pub_oc: &TreeHasher,
+    pub_bulk: &Compressor,
+    pub_oc: &Compressor,
     layer: u8,
     tree: u64,
     leaf: usize,
@@ -334,7 +334,7 @@ pub(crate) fn sign_hypertree_host(sk: &SecretKey, vk: &[u8; VERIFYING_KEY_LEN], 
 
 /// Single-leaf `WOTS_Sign` (`32` PRF + `167` active chain steps = `199` calls) for the cached top layer.
 #[cfg(feature = "std")]
-pub(crate) fn wots_sign_only(sk: &SecretKey, pub_oc: &TreeHasher, layer: u8, pos: u64, digest: &[u8; N], sig_out: &mut [u8]) {
+pub(crate) fn wots_sign_only(sk: &SecretKey, pub_oc: &Compressor, layer: u8, pos: u64, digest: &[u8; N], sig_out: &mut [u8]) {
     assert_eq!(sig_out.len(), WOTS_LAYER_LEN);
     let v = wots_mt_unrank(digest);
     let mut cur = [[0u8; N]; WOTS_LEN];
@@ -377,7 +377,7 @@ pub(crate) fn wots_sign_only(sk: &SecretKey, pub_oc: &TreeHasher, layer: u8, pos
 }
 
 /// Zero-alloc single-leaf `WOTS_PK` (`309` calls) for `#![no_std]` `CompactSigningKey`.
-pub(crate) fn wots_pk_single(sk: &SecretKey, pub_oc: &TreeHasher, layer: u8, pos: u64) -> [u8; N] {
+pub(crate) fn wots_pk_single(sk: &SecretKey, pub_oc: &Compressor, layer: u8, pos: u64) -> [u8; N] {
     let mut raw = [[0u8; N]; WOTS_LEN];
     let mut ends = [[0u8; N]; WOTS_LEN];
     sk.wots_prf_range(false, layer, pos, 0, &mut raw);
@@ -387,7 +387,7 @@ pub(crate) fn wots_pk_single(sk: &SecretKey, pub_oc: &TreeHasher, layer: u8, pos
 }
 
 /// Zero-alloc single-leaf `WOTS_SignCapture` (`309` calls) for `#![no_std]` `CompactSigningKey`.
-pub(crate) fn wots_sign_capture_single(sk: &SecretKey, pub_oc: &TreeHasher, layer: u8, pos: u64, digest: &[u8; N], sig_out: &mut [u8]) -> [u8; N] {
+pub(crate) fn wots_sign_capture_single(sk: &SecretKey, pub_oc: &Compressor, layer: u8, pos: u64, digest: &[u8; N], sig_out: &mut [u8]) -> [u8; N] {
     assert_eq!(sig_out.len(), WOTS_LAYER_LEN);
     let mut cur = [[0u8; N]; WOTS_LEN];
     sk.wots_prf_range(false, layer, pos, 0, &mut cur);

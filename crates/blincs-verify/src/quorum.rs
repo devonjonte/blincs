@@ -214,7 +214,7 @@ fn eval_micro_batch(batch: &[Candidate<'_>], ctx: &[u8], msg: &[u8], results: &m
         vk_blocks[i] = build_vk_block(&cand.hdr.p, &root, cand.hdr.shape.to_bytes());
     }
     let n = batch.len();
-    throughput::hash_many(Mode::Plain, &vk_blocks[..n], &mut vk_digests[..n]);
+    throughput::TreeHasher::new(Mode::Plain).on_this_core().hash_many(&vk_blocks[..n], &mut vk_digests[..n]);
     for i in 0..n {
         let mut got = [0u8; VERIFYING_KEY_LEN];
         got.copy_from_slice(&vk_digests[i][..VERIFYING_KEY_LEN]);
@@ -383,7 +383,7 @@ pub fn verify_batch(items: &[(VerifyingKey, &[u8])], ctx: &[u8], msg: &[u8]) -> 
             let root = reconstruct_root_parsed(vk.as_bytes(), &hdr, ctx, msg, sig);
             vk_blocks[i] = build_vk_block(&hdr.p, &root, hdr.shape.to_bytes());
         }
-        throughput::hash_many(Mode::Plain, &vk_blocks[..n], &mut vk_digests[..n]);
+        throughput::TreeHasher::new(Mode::Plain).on_this_core().hash_many(&vk_blocks[..n], &mut vk_digests[..n]);
         for (i, &(vk, _)) in chunk.iter().enumerate() {
             let mut got = [0u8; VERIFYING_KEY_LEN];
             got.copy_from_slice(&vk_digests[i][..VERIFYING_KEY_LEN]);

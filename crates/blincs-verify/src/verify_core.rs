@@ -9,7 +9,7 @@ use crate::shape::{
     BASE_HEADER_LEN, FORS_A, FORS_K, KEY_LEN, N, SALT_LEN, Shape, T_H_MSG_X, T_K_MSG, VERIFYING_KEY_LEN, VK_DOMAIN_PREFIX, WOTS_LAYER_LEN, WOTS_LEN, t_fors,
     t_fors_fold, t_fors_leaf, t_ht_node, t_wots_chain, t_wots_fold,
 };
-use blake3_servil_core::throughput::TreeHasher;
+use blake3_servil_core::throughput::Compressor;
 use blake3_servil_core::{Mode, convenience, initialize};
 
 /// Constant-time fixed-length byte-array equality check.
@@ -68,7 +68,7 @@ pub fn compute_vk(p: &[u8; KEY_LEN], root: &[u8; N], shape4: [u8; 4]) -> [u8; VE
 
 /// Single-block `thash_block(K, input, counter, 16)` helper.
 #[inline(always)]
-pub fn compress_at_16(th: &TreeHasher, input: &[u8], counter: u64) -> [u8; N] {
+pub fn compress_at_16(th: &Compressor, input: &[u8], counter: u64) -> [u8; N] {
     let full = *th.compress_at(input, counter).as_bytes();
     let mut out = [0u8; N];
     out.copy_from_slice(&full[..N]);
@@ -118,7 +118,7 @@ pub fn parse_and_validate_header(sig: &[u8]) -> Option<ParsedHeader> {
 
 /// Compute `K_MSG = thash(P, R[0..28] || VK[0..24] || shape4 || u32le(e_hi), t_kdf(0xC, 0), 32)` (60 B).
 #[inline]
-pub fn derive_k_msg(pub_th: &TreeHasher, vk: &[u8; VERIFYING_KEY_LEN], r: &[u8; SALT_LEN], shape: Shape, e_hi: u32) -> [u8; KEY_LEN] {
+pub fn derive_k_msg(pub_th: &Compressor, vk: &[u8; VERIFYING_KEY_LEN], r: &[u8; SALT_LEN], shape: Shape, e_hi: u32) -> [u8; KEY_LEN] {
     let mut msg60 = [0u8; 60];
     msg60[0..28].copy_from_slice(&r[0..28]);
     msg60[28..52].copy_from_slice(vk);
@@ -129,7 +129,7 @@ pub fn derive_k_msg(pub_th: &TreeHasher, vk: &[u8; VERIFYING_KEY_LEN], r: &[u8; 
 
 /// Compute `X = thash(P, D_MSG[32] || R[32], t_kdf(0x1, 0), 32)` (64 B).
 #[inline]
-pub fn derive_x(pub_th: &TreeHasher, d_msg: &[u8; 32], r: &[u8; SALT_LEN]) -> [u8; 32] {
+pub fn derive_x(pub_th: &Compressor, d_msg: &[u8; 32], r: &[u8; SALT_LEN]) -> [u8; 32] {
     let mut blk64 = [0u8; 64];
     blk64[0..32].copy_from_slice(d_msg);
     blk64[32..64].copy_from_slice(r);
@@ -162,7 +162,7 @@ pub fn hash_framed_slice<const ZERO_PREFIX: usize>(key: &[u8; KEY_LEN], ctx: &[u
         blk[ZERO_PREFIX + 1] = ctx.len() as u8;
         blk[prefix_len..prefix_len + ctx.len()].copy_from_slice(ctx);
         blk[prefix_len + ctx.len()..framed_len].copy_from_slice(msg);
-        *TreeHasher::new(Mode::Keyed(key)).on_this_core().compress_at(&blk[..framed_len], 0).as_bytes()
+        *Compressor::new(Mode::Keyed(key)).on_this_core().compress_at(&blk[..framed_len], 0).as_bytes()
     } else {
         let mut h = framed_hasher::<ZERO_PREFIX>(key, ctx, Some(msg.len() as u64));
         h.update(msg);
@@ -173,7 +173,7 @@ pub fn hash_framed_slice<const ZERO_PREFIX: usize>(key: &[u8; KEY_LEN], ctx: &[u
 /// Walk a Design X binary-heap `HT_NODE` authentication path from `leaf` at `leaf_index`
 /// up `hl` levels for `(layer, tree)`, reading `hl` contiguous 16-byte siblings from `auth_bytes`.
 #[inline]
-pub fn walk_ht_path(pub_th: &TreeHasher, leaf: &[u8; N], auth_bytes: &[u8], layer: u8, tree: u64, hl: u8, leaf_index: u64) -> [u8; N] {
+pub fn walk_ht_path(pub_th: &Compressor, leaf: &[u8; N], auth_bytes: &[u8], layer: u8, tree: u64, hl: u8, leaf_index: u64) -> [u8; N] {
     debug_assert_eq!(auth_bytes.len(), usize::from(hl) * N);
     let mut cur = *leaf;
     let mut u = leaf_index;
@@ -196,7 +196,7 @@ pub fn walk_ht_path(pub_th: &TreeHasher, leaf: &[u8; N], auth_bytes: &[u8], laye
 
 /// 4-call `Fold11` (`4+4+3 -> 3 -> 1`): folds 11 FORS tree roots into `val_0`.
 #[inline]
-pub fn fold11(pub_th: &TreeHasher, j: u64, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
+pub fn fold11(pub_th: &Compressor, j: u64, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
     let mut g01_in = [[0u8; 64]; 2];
     for k in 0..4 {
         g01_in[0][k * 16..(k + 1) * 16].copy_from_slice(&roots[k]);
@@ -218,7 +218,7 @@ pub fn fold11(pub_th: &TreeHasher, j: u64, roots: &[[u8; N]; FORS_K]) -> [u8; N]
 
 /// 21-call batched `QuadFold64` (`64 -> 16 -> 4 -> 1`) at hypertree address `(layer, pos)`.
 #[inline]
-pub fn quadfold64(pub_th: &TreeHasher, layer: u8, pos: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
+pub fn quadfold64(pub_th: &Compressor, layer: u8, pos: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
     let (blk0, rem0) = endpoints.as_flattened().as_chunks::<64>();
     debug_assert!(rem0.is_empty() && blk0.len() == 16);
     let mut ctr0 = [0u64; 16];
@@ -262,7 +262,7 @@ fn read_node(slice: &[u8]) -> [u8; N] {
 
 /// 4-wave lockstep SIMD `WOTS_VerifyPK` (`89` active steps in 4 SIMD waves + batched `QuadFold64`).
 #[inline]
-fn wots_verify_pk(sc: &mut VerifyScratch, pub_th: &TreeHasher, digest: &[u8; N], sig_layer: &[u8], layer: u8, pos: u64) -> [u8; N] {
+fn wots_verify_pk(sc: &mut VerifyScratch, pub_th: &Compressor, digest: &[u8; N], sig_layer: &[u8], layer: u8, pos: u64) -> [u8; N] {
     debug_assert_eq!(sig_layer.len(), WOTS_LAYER_LEN);
     for c in 0..WOTS_LEN {
         sc.ends[c] = read_node(&sig_layer[c * N..(c + 1) * N]);
@@ -440,7 +440,7 @@ fn wots_verify_pk(sc: &mut VerifyScratch, pub_th: &TreeHasher, digest: &[u8; N],
 ///
 /// Caller must already have validated `hdr` via [`parse_and_validate_header`] and initialized
 /// `blake3-servil-core`.
-pub fn reconstruct_root_from_x(pub_th: &TreeHasher, hdr: &ParsedHeader, x: &[u8; 32], sig: &[u8]) -> [u8; N] {
+pub fn reconstruct_root_from_x(pub_th: &Compressor, hdr: &ParsedHeader, x: &[u8; 32], sig: &[u8]) -> [u8; N] {
     let (xs, j) = parse_selector(x, hdr.shape, hdr.e_hi);
     let mut off = hdr.shape.header_len();
 
@@ -508,7 +508,7 @@ pub fn reconstruct_root_from_x(pub_th: &TreeHasher, hdr: &ParsedHeader, x: &[u8;
 /// Reconstruct the candidate top-layer Merkle root from a parsed header and `(vk, ctx, msg, sig)`.
 #[inline]
 pub fn reconstruct_root_parsed(vk: &[u8; VERIFYING_KEY_LEN], hdr: &ParsedHeader, ctx: &[u8], msg: &[u8], sig: &[u8]) -> [u8; N] {
-    let pub_th = TreeHasher::new(Mode::Keyed(&hdr.p)).on_this_core();
+    let pub_th = Compressor::new(Mode::Keyed(&hdr.p)).on_this_core();
     let k_msg = derive_k_msg(&pub_th, vk, &hdr.r, hdr.shape, hdr.e_hi);
     let d_msg = hash_framed_slice::<0>(&k_msg, ctx, msg);
     let x = derive_x(&pub_th, &d_msg, &hdr.r);
@@ -522,7 +522,7 @@ pub fn reconstruct_root_parsed(vk: &[u8; VERIFYING_KEY_LEN], hdr: &ParsedHeader,
 /// this function checks signature reconstruction and verifying-key commitment from `x` rather than
 /// re-hashing the raw message.
 #[inline]
-pub fn verify_core_from_x(pub_th: &TreeHasher, vk: &[u8; VERIFYING_KEY_LEN], hdr: &ParsedHeader, x: &[u8; 32], sig: &[u8]) -> bool {
+pub fn verify_core_from_x(pub_th: &Compressor, vk: &[u8; VERIFYING_KEY_LEN], hdr: &ParsedHeader, x: &[u8; 32], sig: &[u8]) -> bool {
     let root = reconstruct_root_from_x(pub_th, hdr, x, sig);
     let candidate_vk = compute_vk(&hdr.p, &root, hdr.shape.to_bytes());
     ct_eq(&candidate_vk, vk)
@@ -531,7 +531,7 @@ pub fn verify_core_from_x(pub_th: &TreeHasher, vk: &[u8; VERIFYING_KEY_LEN], hdr
 /// Verify a single parsed signature against `(vk, ctx, msg)` on the stack (`0 B` heap).
 #[inline]
 pub fn verify_parsed(vk: &[u8; VERIFYING_KEY_LEN], hdr: &ParsedHeader, ctx: &[u8], msg: &[u8], sig: &[u8]) -> bool {
-    let pub_th = TreeHasher::new(Mode::Keyed(&hdr.p)).on_this_core();
+    let pub_th = Compressor::new(Mode::Keyed(&hdr.p)).on_this_core();
     let k_msg = derive_k_msg(&pub_th, vk, &hdr.r, hdr.shape, hdr.e_hi);
     let d_msg = hash_framed_slice::<0>(&k_msg, ctx, msg);
     let x = derive_x(&pub_th, &d_msg, &hdr.r);
