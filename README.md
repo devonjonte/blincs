@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Weighted Quorum & Batch Verification (`blincs::quorum` / `blincs_verify::quorum`)
 
-The `quorum` module provides generic weighted-threshold verification (`Threshold::StrictTwoThirds`, `AtLeastTwoThirds`, `StrictMajority`, `AtLeast(u128)`), upfront `O(1)` header/duplicate pre-screening, descending-weight scheduling, batched `H_VK`, and dual-direction short-circuiting, alongside an all-valid `verify_batch` helper and a `#![no_std]` zero-allocation `verify_quorum_no_alloc` entry point.
+The `quorum` module provides generic weighted-threshold verification (`Threshold::StrictTwoThirds`, `AtLeastTwoThirds`, `StrictMajority`, `AtLeast(NonZeroU128)`), upfront `O(1)` header/duplicate pre-screening, descending-weight scheduling, and dual-direction short-circuiting, alongside a fail-fast `verify_batch` helper and a `#![no_std]` zero-allocation `verify_quorum_no_alloc` entry point.
 
 ## Runtime Profile & Platforms
 

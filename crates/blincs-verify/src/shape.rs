@@ -22,9 +22,7 @@ pub const FORS_T: usize = 1 << FORS_A;
 /// Total wire bytes of the level-major FORS section (`11 * (1 + 12) * 16 = 2,288` B).
 pub const FORS_SECTION_LEN: usize = FORS_K * (1 + FORS_A) * N;
 
-/// WOTS-MT Winternitz parameter (`w = 5`, steps `0..=4`).
-pub const WOTS_W: usize = 5;
-/// WOTS-MT maximum steps per chain (`w - 1 = 4`).
+/// WOTS-MT maximum steps per chain (`w - 1 = 4`, Winternitz `w = 5`).
 pub const WOTS_STEPS: u8 = 4;
 /// WOTS-MT chain count (`L = 64`).
 pub const WOTS_LEN: usize = 64;

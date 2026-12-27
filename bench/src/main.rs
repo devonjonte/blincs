@@ -142,16 +142,16 @@ fn main() {
     let sig_digest = sk.sign(&rng, ctx, &digest);
     let keys: Vec<WeightedKey> = (0..32).map(|i| WeightedKey::new(vk, (32 - i) as u64 * 10)).collect();
     let subs: Vec<IndexedSignature<'_>> = (0..32).map(|i| IndexedSignature::new(i, sig_digest.as_bytes())).collect();
-    let batch32: Vec<_> = (0..32).map(|_| (vk, sig_digest.as_bytes())).collect();
+    let batch32: Vec<_> = (0..32).map(|_| (vk, sig_digest.as_bytes().as_slice())).collect();
 
     let qb = clocks::measure(10, 100_000_000, || {
-        let out = verify_quorum(&keys, &subs, ctx, &digest, Threshold::StrictTwoThirds);
+        let out = verify_quorum(&keys, &subs, ctx, &digest, Threshold::StrictTwoThirds).unwrap();
         assert!(black_box(out.accepted));
     });
     report("quorum 32 signers (SC)", &qb, 0);
 
     let bb = clocks::measure(10, 100_000_000, || {
-        assert!(black_box(verify_batch(&batch32, ctx, &digest)));
+        assert!(black_box(verify_batch(&batch32, ctx, &digest)).is_ok());
     });
     report("batch verify 32 sigs", &bb, 0);
 

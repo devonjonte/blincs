@@ -8,9 +8,9 @@ use crate::content::{prepare_sign_slice, prepare_sign_stream};
 use crate::few_time::fors_sign_compact;
 use crate::one_time::{wots_pk_single, wots_sign_capture_single};
 use crate::params::{
-    BASE_HEADER_LEN, COMPACT_CACHE_LEN, COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, FORS_SECTION_LEN, KEY_LEN, N, SALT_LEN, SEED_LEN,
-    SecretKey, Shape, VERIFYING_KEY_LEN, VOL_H0, VOL_H1, VOL_H2, VOL_L2_LEAVES, VOLATILE_SIG_LEN, WOTS_LAYER_LEN, compress_at_16, compute_vk, ct_eq,
-    ensure_init, fail_stop, heap_slot, parse_selector, t_ht_node,
+    BASE_HEADER_LEN, COMPACT_CACHE_LEN, COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, FORS_SECTION_LEN, N, SALT_LEN, SEED_LEN, SecretKey,
+    Shape, VERIFYING_KEY_LEN, VOL_H0, VOL_H1, VOL_H2, VOL_L2_LEAVES, VOLATILE_SIG_LEN, WOTS_LAYER_LEN, compress_at_16, compute_vk, ct_eq, ensure_init,
+    fail_stop, heap_slot, parse_selector, t_ht_node,
 };
 use crate::{SignError, VerifyingKey, finalize_and_verify_sig};
 use blake3_servil_core::throughput::Compressor;
@@ -90,7 +90,7 @@ pub struct CompactSigningKey {
 
 impl fmt::Debug for CompactSigningKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CompactSigningKey").field("verifying_key", &self.verifying_key()).field("shape", &self.shape()).finish_non_exhaustive()
+        f.debug_struct("CompactSigningKey").field("verifying_key", &self.verifying_key()).finish_non_exhaustive()
     }
 }
 
@@ -99,8 +99,7 @@ impl CompactSigningKey {
     /// streaming all `16,384` top-layer leaves through a `14`-slot stack accumulator (`0 B` heap).
     pub fn from_seed(master_seed: &[u8; SEED_LEN]) -> Self {
         ensure_init();
-        let shape = Shape::VOLATILE_10_10_14;
-        let sk = SecretKey::derive(*master_seed, shape);
+        let sk = SecretKey::derive(*master_seed);
         let pub_oc = sk.pub_on_core();
         let mut cache = [[0u8; N]; COMPACT_CACHE_SLOTS];
         let mut stack = MerkleStack::<VOL_H2>::new();
@@ -119,14 +118,14 @@ impl CompactSigningKey {
             );
         }
         let root = stack.root();
-        let vk = compute_vk(sk.public_seed(), &root, shape.to_bytes());
+        let vk = compute_vk(sk.public_seed(), &root, Shape::VOLATILE_10_10_14.to_bytes());
         Self { sk, vk, cache }
     }
 
     /// Reconstruct a `CompactSigningKey` from `(master_seed, verifying_key, cache_bytes)`,
     /// enforcing full boot-time cache integrity:
     /// - sentinel slot `cache[0] == [0; 16]`,
-    /// - Cache Rule **C1** (`H_VK(P, cache[1], shape4) == verifying_key` in constant time), and
+    /// - root commitment `H_VK(P, cache[1], shape4) == verifying_key` in constant time, and
     /// - all `127` internal Merkle parent links (`h = 8..=14`) committing every cached `h = 7`
     ///   subtree root (`cache[128..=255]`) up to `cache[1]`.
     pub fn from_seed_and_cache(
@@ -135,8 +134,7 @@ impl CompactSigningKey {
         cache_bytes: &[u8; COMPACT_CACHE_LEN],
     ) -> Result<Self, InvalidCompactCache> {
         ensure_init();
-        let shape = Shape::VOLATILE_10_10_14;
-        let sk = SecretKey::derive(*master_seed, shape);
+        let sk = SecretKey::derive(*master_seed);
         let mut cache = [[0u8; N]; COMPACT_CACHE_SLOTS];
         for (slot, chunk) in cache.iter_mut().zip(cache_bytes.chunks_exact(N)) {
             slot.copy_from_slice(chunk);
@@ -145,7 +143,7 @@ impl CompactSigningKey {
             return Err(InvalidCompactCache);
         }
         let root = cache[1];
-        let derived_vk = compute_vk(sk.public_seed(), &root, shape.to_bytes());
+        let derived_vk = compute_vk(sk.public_seed(), &root, Shape::VOLATILE_10_10_14.to_bytes());
         if !ct_eq(&derived_vk, verifying_key.as_bytes()) {
             return Err(InvalidCompactCache);
         }
@@ -172,28 +170,10 @@ impl CompactSigningKey {
         self.sk.master_seed()
     }
 
-    /// The key's pure-geometry `Shape` (`Shape::VOLATILE_10_10_14`).
-    #[inline]
-    pub fn shape(&self) -> Shape {
-        self.sk.shape()
-    }
-
     /// The 24-byte verifying key.
     #[inline]
     pub const fn verifying_key(&self) -> VerifyingKey {
         VerifyingKey::from_bytes(self.vk)
-    }
-
-    /// The 32-byte derived public seed `P`.
-    #[inline]
-    pub fn public_seed(&self) -> &[u8; KEY_LEN] {
-        self.sk.public_seed()
-    }
-
-    /// The 16-byte top Merkle root.
-    #[inline]
-    pub const fn root(&self) -> [u8; N] {
-        self.cache[1]
     }
 
     /// Export the 4 KiB top-layer cache (`h = 7..=14`, non-secret public Merkle nodes) for Flash storage.
@@ -205,13 +185,15 @@ impl CompactSigningKey {
         out
     }
 
-    /// Sign `(ctx, message)` into caller-owned `out` (`5,972` B, `0 B` heap), enforcing C1, C2,
-    /// C3, and mandatory pre-release `VerifyCore` (plus double execution under `glitch-hardening`).
+    /// Sign `(ctx, message)` into caller-owned `out` (`5,972` B, `0 B` heap), enforcing mandatory
+    /// pre-release `VerifyCore` (plus double execution under `glitch-hardening`).
     ///
-    /// Crash-only fail-stop: any detected C1/C2/C3, `VerifyCore`, or `glitch-hardening` fault
-    /// aborts execution immediately (`std::process::abort()` under `std`, panic/trap under
-    /// `#![no_std]`). Production callers should build with `panic = "abort"`, never wrap signing
-    /// in `catch_unwind`, and treat `out` as unspecified if a call terminates abnormally.
+    /// Panics if `ctx.len() > MAX_CTX_LEN` (`255`).
+    ///
+    /// Crash-only fail-stop: any detected `VerifyCore` or `glitch-hardening` fault aborts
+    /// execution immediately (`std::process::abort()` under `std`, panic/trap under `#![no_std]`).
+    /// Production callers should build with `panic = "abort"`, never wrap signing in
+    /// `catch_unwind`, and treat `out` as unspecified if a call terminates abnormally.
     pub fn sign_into(&self, opt_rand: &[u8; SALT_LEN], ctx: &[u8], message: &[u8], out: &mut [u8; VOLATILE_SIG_LEN]) {
         let (r, _d_msg, x) = prepare_sign_slice(&self.sk, &self.vk, opt_rand, ctx, message);
         self.assemble_and_verify(&r, &x, out);
@@ -275,24 +257,22 @@ impl CompactSigningKey {
         off += WOTS_LAYER_LEN + VOL_H1 * N;
 
         // Layer 2 (h = 14) using 4 KiB Flash cache (h = 7..=14): rebuild 128-leaf pruned subtree,
-        // enforce C1 (root binding) and C2 (pruned subtree root matches cache); C3 (full path to
-        // root) is enforced by pre-release `VerifyCore`.
+        // verify its root matches the cached h = 7 slot (zero extra hashes), and copy upper
+        // authentication siblings; mandatory pre-release `VerifyCore` verifies the full path and
+        // `H_VK` commitment before the signature can be released.
         let (wots2, auth2) = out[off..off + WOTS_LAYER_LEN + VOL_H2 * N].split_at_mut(WOTS_LAYER_LEN);
         let sub_idx = leaf2 >> COMPACT_CACHE_MIN_H;
         let local_target = leaf2 & (COMPACT_CACHE_SUB_LEAVES - 1);
         let sub_root = self.sign_subtree_compact::<COMPACT_CACHE_MIN_H>(&pub_oc, 2, 0, VOL_H2 as u8, sub_idx, local_target, &l1_root, wots2, auth2);
         let cached_sub = self.cache[heap_slot(VOL_H2, COMPACT_CACHE_MIN_H, sub_idx)];
         if !ct_eq(&sub_root, &cached_sub) {
-            fail_stop("BLINCS CompactSigningKey C2 pruned-subtree mismatch");
+            fail_stop("BLINCS CompactSigningKey pruned-subtree cache mismatch");
         }
         let mut idx_up = sub_idx;
         for h in COMPACT_CACHE_MIN_H..VOL_H2 {
             let sib = self.cache[heap_slot(VOL_H2, h, idx_up ^ 1)];
             auth2[h * N..(h + 1) * N].copy_from_slice(&sib);
             idx_up >>= 1;
-        }
-        if !ct_eq(&compute_vk(self.sk.public_seed(), &self.cache[1], shape.to_bytes()), &self.vk) {
-            fail_stop("BLINCS CompactSigningKey C1 root binding mismatch");
         }
     }
 
@@ -339,9 +319,14 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::Command;
 
+    const ABORT_CHILD_ENV: &str = "BLINCS_TEST_ABORT_CHILD";
+
     #[test]
     #[ignore]
-    fn child_c2_fault_aborts() {
+    fn child_cache_fault_aborts() {
+        if std::env::var_os(ABORT_CHILD_ENV).is_none() {
+            return;
+        }
         let seed = [0x42u8; SEED_LEN];
         let opt_rand = [0x77u8; SALT_LEN];
         let ctx = b"vnext-canon";
@@ -351,6 +336,7 @@ mod tests {
         let (_, j) = parse_selector(&x, Shape::VOLATILE_10_10_14, 0);
         let leaf2 = (j >> (VOL_H0 + VOL_H1)) as usize;
         let sub_idx = leaf2 >> COMPACT_CACHE_MIN_H;
+        // Corrupt the active h=7 pruned-subtree slot to trigger fail-stop abort.
         sk.cache[heap_slot(VOL_H2, COMPACT_CACHE_MIN_H, sub_idx)][0] ^= 0x80;
         let mut out = [0u8; VOLATILE_SIG_LEN];
         // Crash-only fail-stop must abort the process rather than unwinding into catch_unwind.
@@ -360,12 +346,20 @@ mod tests {
     }
 
     #[test]
-    fn compact_c2_fault_aborts_without_unwinding() {
+    fn compact_cache_fault_aborts_without_unwinding() {
         let exe = std::env::current_exe().expect("test binary path");
-        let output =
-            Command::new(exe).args(["--exact", "compact::tests::child_c2_fault_aborts", "--ignored", "--nocapture"]).output().expect("spawn fail-stop child");
-        assert!(!output.status.success(), "C2 cache fault must abort the process rather than unwind into catch_unwind");
+        let output = Command::new(exe)
+            .env(ABORT_CHILD_ENV, "1")
+            .args(["--exact", "compact::tests::child_cache_fault_aborts", "--ignored", "--nocapture"])
+            .output()
+            .expect("spawn fail-stop child");
+        assert!(!output.status.success(), "cache fault must abort the process rather than unwind into catch_unwind");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(output.status.signal(), Some(6), "expected SIGABRT (6), got {:?}", output.status);
+        }
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("BLINCS CompactSigningKey C2 pruned-subtree mismatch"), "unexpected child stderr: {stderr}");
+        assert!(stderr.contains("BLINCS CompactSigningKey pruned-subtree cache mismatch"), "unexpected child stderr: {stderr}");
     }
 }

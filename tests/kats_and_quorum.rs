@@ -1,7 +1,9 @@
+use blincs_verify::__internal::{InvalidShape, Shape};
 #[cfg(feature = "std")]
 use blincs_verify::quorum::verify_quorum;
-use blincs_verify::quorum::{IndexedSignature, Threshold, WeightedKey, verify_batch, verify_quorum_no_alloc};
-use blincs_verify::{InvalidShape, Shape, VerifyError, VerifyingKey};
+use blincs_verify::quorum::{IndexedSignature, QuorumError, Threshold, WeightedKey, verify_batch, verify_quorum_no_alloc};
+use blincs_verify::{InvalidVerifyingKey, VerifyError, VerifyingKey};
+use core::num::NonZeroU128;
 
 fn from_hex(s: &str) -> Vec<u8> {
     assert_eq!(s.len() % 2, 0);
@@ -101,6 +103,9 @@ fn shape4_and_header_upfront_negative_controls() {
     assert_eq!(Shape::from_bytes(0x0c03_8a2au32.to_le_bytes()), Err(InvalidShape::InvalidEHiGeometry));
     assert!(VerifyingKey::from_base32("uohv3ofcqfx4iv6yytddnopk3xnsgi5b7v6pprb").is_err());
     assert!(VerifyingKey::from_base32("UOHV3OFCQFX4IV6YYTDDNOPK3XNSGI5B7V6PPRA").is_err());
+    assert_eq!(VerifyingKey::try_from(&[0u8; 23][..]), Err(InvalidVerifyingKey));
+    assert_eq!(VerifyingKey::try_from(&[0u8; 25][..]), Err(InvalidVerifyingKey));
+    assert_eq!(core::mem::size_of::<WeightedKey>(), 32);
     let kats = load_kats();
     let k = &kats[5];
     let vk = VerifyingKey::from_bytes(k.vk);
@@ -113,14 +118,14 @@ fn shape4_and_header_upfront_negative_controls() {
 
 #[test]
 fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
+    let nz = |v: u128| NonZeroU128::new(v).unwrap();
     // 1. Exact threshold boundary tests & full u128::MAX overflow immunity
-    for t in [Threshold::StrictTwoThirds, Threshold::AtLeastTwoThirds, Threshold::StrictMajority, Threshold::AtLeast(1)] {
+    for t in [Threshold::StrictTwoThirds, Threshold::AtLeastTwoThirds, Threshold::StrictMajority, Threshold::AtLeast(nz(1))] {
         assert!(!t.meets(0, 0));
     }
-    assert!(!Threshold::AtLeast(0).meets(10, 10), "zero target fails closed");
-    assert!(!Threshold::AtLeast(11).meets(10, 10), "impossible target > total fails closed");
-    assert!(Threshold::AtLeast(10).meets(10, 10));
-    assert!(!Threshold::AtLeast(10).meets(9, 10));
+    assert!(!Threshold::AtLeast(nz(11)).meets(10, 10), "impossible target > total fails closed");
+    assert!(Threshold::AtLeast(nz(10)).meets(10, 10));
+    assert!(!Threshold::AtLeast(nz(10)).meets(9, 10));
     assert!(!Threshold::StrictMajority.meets(5, 10));
     assert!(Threshold::StrictMajority.meets(6, 10));
     assert!(!Threshold::StrictMajority.meets(4, 9));
@@ -148,7 +153,7 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
     assert!(Threshold::AtLeastTwoThirds.meets(u128::MAX, u128::MAX));
     assert!(Threshold::StrictMajority.meets(u128::MAX / 2 + 1, u128::MAX));
     assert!(!Threshold::StrictMajority.meets(u128::MAX / 2, u128::MAX));
-    assert!(Threshold::AtLeast(u128::MAX).meets(u128::MAX, u128::MAX));
+    assert!(Threshold::AtLeast(nz(u128::MAX)).meets(u128::MAX, u128::MAX));
 
     let t_r2 = u128::MAX - 1;
     let q_r2 = t_r2 / 3;
@@ -183,7 +188,7 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
     #[cfg(feature = "std")]
     {
         let subs_all_good: Vec<IndexedSignature<'_>> = (0..6).rev().map(|i| IndexedSignature::new(i, &kv.sig)).collect();
-        let out = verify_quorum(&keys, &subs_all_good, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds);
+        let out = verify_quorum(&keys, &subs_all_good, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds).unwrap();
         assert!(out.accepted);
         assert_eq!(out.valid_weight, 80);
         assert_eq!(out.verified_valid, 2, "must short-circuit accept after top 2 signers (50+30=80 > 66.67)");
@@ -197,7 +202,7 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
             IndexedSignature::new(1, &kv.sig),
             IndexedSignature::new(0, &bad_sig),
         ];
-        let out = verify_quorum(&keys, &subs_top_bad, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds);
+        let out = verify_quorum(&keys, &subs_top_bad, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds).unwrap();
         assert!(!out.accepted);
         assert_eq!(out.valid_weight, 0);
         assert_eq!(out.verified_invalid, 1, "must short-circuit reject after top signer (w=50) fails");
@@ -219,7 +224,7 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
             IndexedSignature::new(4, &kv.sig),
             IndexedSignature::new(5, &kv.sig),
         ];
-        let out2 = verify_quorum(&k_eq, &subs_2bad, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds);
+        let out2 = verify_quorum(&k_eq, &subs_2bad, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds).unwrap();
         assert!(!out2.accepted);
         assert_eq!(out2.verified_invalid, 2);
         assert_eq!(out2.skipped_short_circuit, 4);
@@ -227,7 +232,7 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
         // Duplicate signer attack & upfront pre-screen reject with ZERO hashes!
         let subs_dup =
             [IndexedSignature::new(0, &kv.sig), IndexedSignature::new(0, &kv.sig), IndexedSignature::new(99, &kv.sig), IndexedSignature::new(1, &[0u8; 10])];
-        let out = verify_quorum(&keys, &subs_dup, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds);
+        let out = verify_quorum(&keys, &subs_dup, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds).unwrap();
         assert!(!out.accepted);
         assert_eq!(out.rejected_prescreen, 3);
         assert_eq!(out.verified_valid, 0, "remaining weight 50 <= 66.67 must short-circuit BEFORE hashing!");
@@ -238,11 +243,11 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
         for mask in 0u8..64u8 {
             let subs: Vec<IndexedSignature<'_>> = (0..6).map(|i| IndexedSignature::new(i, if ((mask >> i) & 1) != 0 { &kv.sig } else { &bad_sig })).collect();
             let oracle_valid: u128 = (0..6).filter(|&i| ((mask >> i) & 1) != 0).map(|i| u128::from(k_eq[i].weight)).sum();
-            for threshold in [Threshold::StrictTwoThirds, Threshold::AtLeastTwoThirds, Threshold::StrictMajority, Threshold::AtLeast(45)] {
+            for threshold in [Threshold::StrictTwoThirds, Threshold::AtLeastTwoThirds, Threshold::StrictMajority, Threshold::AtLeast(nz(45))] {
                 let want = threshold.meets(oracle_valid, 100);
-                let got_std = verify_quorum(&k_eq, &subs, &kv.ctx, &kv.msg, threshold);
+                let got_std = verify_quorum(&k_eq, &subs, &kv.ctx, &kv.msg, threshold).unwrap();
                 let mut seen6 = [false; 6];
-                let got_na = verify_quorum_no_alloc(&k_eq, &subs, &kv.ctx, &kv.msg, threshold, &mut seen6);
+                let got_na = verify_quorum_no_alloc(&k_eq, &subs, &kv.ctx, &kv.msg, threshold, &mut seen6).unwrap();
                 assert_eq!(got_std.accepted, want, "std oracle mismatch mask={mask:#08b} threshold={threshold:?}");
                 assert_eq!(got_na.accepted, want, "no_alloc oracle mismatch mask={mask:#08b} threshold={threshold:?}");
             }
@@ -254,40 +259,45 @@ fn quorum_thresholds_exact_u128_and_dual_short_circuit() {
     let k3 = [WeightedKey::new(good_vk, 100), WeightedKey::new(good_vk, 100), WeightedKey::new(good_vk, 100)];
     let s2 = [IndexedSignature::new(0, &kv.sig), IndexedSignature::new(1, &kv.sig)];
     let mut seen = [false; 3];
-    let no_alloc_strict = verify_quorum_no_alloc(&k3, &s2, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds, &mut seen);
+    let no_alloc_strict = verify_quorum_no_alloc(&k3, &s2, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds, &mut seen).unwrap();
     assert!(!no_alloc_strict.accepted);
     assert_eq!(no_alloc_strict.verified_valid, 0, "200/300 cannot meet StrictTwoThirds -> 0 hashes!");
-    let no_alloc_atleast = verify_quorum_no_alloc(&k3, &s2, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds, &mut seen);
+    let no_alloc_atleast = verify_quorum_no_alloc(&k3, &s2, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds, &mut seen).unwrap();
     assert!(no_alloc_atleast.accepted);
     assert_eq!(no_alloc_atleast.valid_weight, 200);
+    assert_eq!(verify_quorum_no_alloc(&k3, &s2, &[0u8; 256], &kv.msg, Threshold::StrictTwoThirds, &mut seen), Err(QuorumError::ContextTooLong));
+    assert_eq!(verify_quorum_no_alloc(&[], &[], &kv.ctx, &kv.msg, Threshold::StrictTwoThirds, &mut []), Err(QuorumError::UnreachableThreshold));
     #[cfg(feature = "std")]
     {
-        assert!(!verify_quorum(&k3, &s2, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds).accepted);
-        assert!(verify_quorum(&k3, &s2, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds).accepted);
+        assert!(!verify_quorum(&k3, &s2, &kv.ctx, &kv.msg, Threshold::StrictTwoThirds).unwrap().accepted);
+        assert!(verify_quorum(&k3, &s2, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds).unwrap().accepted);
+        assert_eq!(verify_quorum(&k3, &s2, &[0u8; 256], &kv.msg, Threshold::StrictTwoThirds), Err(QuorumError::ContextTooLong));
+        assert_eq!(verify_quorum(&[], &[], &kv.ctx, &kv.msg, Threshold::StrictTwoThirds), Err(QuorumError::UnreachableThreshold));
     }
 
     // Uniform first-encounter duplicate-signer semantics
     let dup_malformed_first = [IndexedSignature::new(0, &[0u8; 4]), IndexedSignature::new(0, &kv.sig), IndexedSignature::new(1, &kv.sig)];
     let mut seen3 = [false; 3];
-    let out_na = verify_quorum_no_alloc(&k3, &dup_malformed_first, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds, &mut seen3);
+    let out_na = verify_quorum_no_alloc(&k3, &dup_malformed_first, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds, &mut seen3).unwrap();
     assert!(!out_na.accepted);
     assert_eq!(out_na.rejected_prescreen, 2);
     #[cfg(feature = "std")]
     {
-        let out_std = verify_quorum(&k3, &dup_malformed_first, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds);
+        let out_std = verify_quorum(&k3, &dup_malformed_first, &kv.ctx, &kv.msg, Threshold::AtLeastTwoThirds).unwrap();
         assert!(!out_std.accepted);
         assert_eq!(out_std.rejected_prescreen, 2);
     }
 
-    // verify_batch across 20 valid sigs + 1 tampered sig + malformed header beyond chunk 0
+    // verify_batch across 20 valid sigs + 1 tampered sig + malformed header beyond chunk 0 + overlong ctx
     let batch20: Vec<(VerifyingKey, &[u8])> = (0..20).map(|_| (good_vk, kv.sig.as_slice())).collect();
-    assert!(verify_batch(&batch20, &kv.ctx, &kv.msg));
+    assert_eq!(verify_batch(&batch20, &kv.ctx, &kv.msg), Ok(()));
+    assert_eq!(verify_batch(&batch20, &[0u8; 256], &kv.msg), Err(VerifyError::ContextTooLong));
     let mut bad_batch = batch20.clone();
     bad_batch[17].1 = bad_sig.as_slice();
-    assert!(!verify_batch(&bad_batch, &kv.ctx, &kv.msg));
+    assert_eq!(verify_batch(&bad_batch, &kv.ctx, &kv.msg), Err(VerifyError::InvalidSignature));
     let mut bad_hdr_tail = batch20;
     bad_hdr_tail[19].1 = &[0u8; 4];
-    assert!(!verify_batch(&bad_hdr_tail, &kv.ctx, &kv.msg));
+    assert_eq!(verify_batch(&bad_hdr_tail, &kv.ctx, &kv.msg), Err(VerifyError::InvalidHeader));
 }
 
 #[test]

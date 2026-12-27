@@ -74,8 +74,8 @@ fn steady_state_host_sign_and_verify_batch_allocate_no_internal_scratch() {
     assert!(vk.verify(ctx, msg, sig.as_bytes()).is_ok());
 
     // `verify_batch` across >16 signatures must allocate zero heap memory.
-    let items = [(vk, sig.as_bytes()); 20];
-    let (verify_allocs, ok) = count_allocs(|| verify_batch(&items, ctx, msg));
-    assert!(ok);
+    let items = [(vk, sig.as_bytes().as_slice()); 20];
+    let (verify_allocs, res) = count_allocs(|| verify_batch(&items, ctx, msg));
+    assert_eq!(res, Ok(()));
     assert_eq!(verify_allocs, 0, "verify_batch must perform zero heap allocations");
 }

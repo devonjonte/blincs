@@ -53,11 +53,11 @@ CONTROLS = [
         ["--test", "integration"],
     ),
     (
-        "Detected C1/C2/C3 runtime cache faults abort instead of unwinding",
+        "Detected runtime cache/VerifyCore faults abort instead of unwinding",
         "src/params.rs",
         "        std::process::abort()",
         "        panic!(\"{msg}\")",
-        ["--lib", "compact::tests::compact_c2_fault_aborts_without_unwinding"],
+        ["--lib", "compact::tests::compact_cache_fault_aborts_without_unwinding"],
     ),
 ]
 

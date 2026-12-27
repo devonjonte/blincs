@@ -22,7 +22,7 @@
 //! let keys = [WeightedKey::new(vk, 100)];
 //! let sigs = [IndexedSignature::new(0, &[0u8; 16])];
 //! let mut seen = [false; 1];
-//! let out = verify_quorum_no_alloc(&keys, &sigs, b"ctx", b"msg", Threshold::StrictTwoThirds, &mut seen);
+//! let out = verify_quorum_no_alloc(&keys, &sigs, b"ctx", b"msg", Threshold::StrictTwoThirds, &mut seen).unwrap();
 //! assert!(!out.accepted);
 //! ```
 
@@ -40,14 +40,7 @@ use blake3_servil_core::throughput::Compressor;
 use core::fmt;
 use core::str::FromStr;
 
-pub use shape::{
-    BASE_HEADER_LEN, EXT_HEADER_LEN, FORS_A, FORS_K, FORS_SECTION_LEN, FORS_T, InvalidShape, KEY_LEN, MAX_CTX_LEN, MAX_HT_LAYERS, MAX_LAYER_HEIGHT,
-    MAX_TOTAL_HEIGHT, MIN_TOTAL_HEIGHT, N, SALT_LEN, Shape, VERIFYING_KEY_BASE32_LEN, VERIFYING_KEY_LEN, VOLATILE_SIG_LEN, WOTS_LAYER_LEN, WOTS_LEN,
-    WOTS_STEPS, WOTS_VERIFY_SUM, WOTS_W,
-};
-
-/// Canonical BLINCS suite name.
-pub const SUITE_NAME: &str = "BLINCS";
+pub use shape::{MAX_CTX_LEN, SALT_LEN, VERIFYING_KEY_BASE32_LEN, VERIFYING_KEY_LEN, VOLATILE_SIG_LEN};
 
 /// Error returned when decoding an invalid 24-byte `VerifyingKey` or 39-char Base32 string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +138,16 @@ impl AsRef<[u8]> for VerifyingKey {
     }
 }
 
+impl TryFrom<&[u8]> for VerifyingKey {
+    type Error = InvalidVerifyingKey;
+
+    #[inline]
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        let arr: [u8; VERIFYING_KEY_LEN] = bytes.try_into().map_err(|_| InvalidVerifyingKey)?;
+        Ok(Self(arr))
+    }
+}
+
 impl FromStr for VerifyingKey {
     type Err = InvalidVerifyingKey;
 
@@ -213,10 +216,11 @@ impl std::io::Write for Verifier<'_> {
 pub mod __internal {
     pub use crate::coding::{parse_selector, wots_mt_unrank};
     pub use crate::shape::{
-        T_H_SALT_IN, T_H_SALT_OUT, T_PK_SEED, T_SK_PRF, T_SK_TREE, t_fors_leaf, t_fors_node, t_fors_prf, t_ht_node, t_wots_chain, t_wots_fold, t_wots_prf,
+        BASE_HEADER_LEN, FORS_A, FORS_K, FORS_SECTION_LEN, FORS_T, InvalidShape, KEY_LEN, N, Shape, T_H_SALT_IN, T_H_SALT_OUT, T_PK_SEED, T_SK_PRF, T_SK_TREE,
+        WOTS_LAYER_LEN, WOTS_LEN, WOTS_STEPS, t_fors_leaf, t_fors_node, t_fors_prf, t_ht_node, t_wots_chain, t_wots_fold, t_wots_prf,
     };
     pub use crate::verify_core::{
         compress_at_16, compute_vk, ct_eq, ct_eq_slice, derive_k_msg, derive_x, ensure_init, fold11, framed_hasher, hash_framed_slice,
-        parse_and_validate_header, quadfold64, verify_core_from_x, walk_ht_path,
+        parse_and_validate_header, quadfold64, verify_core_from_x,
     };
 }

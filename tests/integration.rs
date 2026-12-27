@@ -1,8 +1,6 @@
-use blincs::quorum::{IndexedSignature, Threshold, WeightedKey, verify_batch, verify_quorum};
-use blincs::{
-    CompactSigningKey, InvalidCompactCache, InvalidHostShape, MalformedSignature, Randomness, Shape, SignError, Signature, SigningKey, VOLATILE_SIG_LEN,
-    VerifyError, VerifyingKey,
-};
+use blincs::quorum::{IndexedSignature, QuorumError, Threshold, WeightedKey, verify_batch, verify_quorum};
+use blincs::{CompactSigningKey, InvalidCompactCache, Randomness, SignError, Signature, SigningKey, VOLATILE_SIG_LEN, VerifyError, VerifyingKey};
+use std::num::NonZeroU128;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn from_hex(s: &str) -> Vec<u8> {
@@ -12,15 +10,12 @@ fn from_hex(s: &str) -> Vec<u8> {
 
 struct Kat {
     name: String,
-    shape4: [u8; 4],
     seed: [u8; 32],
     opt_rand: [u8; 32],
     ctx: Vec<u8>,
     msg: Vec<u8>,
     vk: [u8; 24],
     vk_b32: String,
-    root: [u8; 16],
-    p: [u8; 32],
     sig: Vec<u8>,
 }
 
@@ -40,15 +35,12 @@ fn load_kats() -> Vec<Kat> {
         };
         out.push(Kat {
             name: field("name"),
-            shape4: from_hex(&field("shape4")).try_into().unwrap(),
             seed: from_hex(&field("seed")).try_into().unwrap(),
             opt_rand: from_hex(&field("opt_rand")).try_into().unwrap(),
             ctx: from_hex(&field("ctx")),
             msg: from_hex(&field("msg")),
             vk: from_hex(&field("vk")).try_into().unwrap(),
             vk_b32: field("vk_b32"),
-            root: from_hex(&field("root")).try_into().unwrap(),
-            p: from_hex(&field("p")).try_into().unwrap(),
             sig: from_hex(&field("sig")),
         });
     }
@@ -60,36 +52,28 @@ fn load_kats() -> Vec<Kat> {
 fn volatile_keygen_sign_and_verify_match_canonical_kats_byte_for_byte() {
     let kats = load_kats();
     for k in &kats {
-        let shape = Shape::from_bytes(k.shape4).unwrap();
         let vk = VerifyingKey::from_bytes(k.vk);
+        assert_eq!(VerifyingKey::try_from(k.vk.as_slice()), Ok(vk));
         assert_eq!(vk.as_ref(), &k.vk);
         assert_eq!(k.vk_b32.parse::<VerifyingKey>().unwrap(), vk);
         // Unified verifier must accept ALL 6 canonical KATs (Volatile & Persistent shapes, H=8..=46).
         vk.verify(&k.ctx, &k.msg, &k.sig).unwrap_or_else(|e| panic!("KAT {} failed verify: {e}", k.name));
 
-        // Strictly Volatile shapes (`has_e_hi == false` and small/canonical Volatile shapes):
-        // verify KeyGen + Sign match the canonical KAT byte-for-byte!
-        if !shape.has_e_hi() && shape.total_height() <= 34 && shape.height(shape.layers() - 1) <= 14 {
-            if k.name.starts_with("persistent_") {
-                continue; // Strictly Volatile side only — skip Persistent signing profiles!
-            }
-            let sk = SigningKey::from_seed_with_shape(&k.seed, shape).unwrap();
-            assert_eq!(sk.public_seed(), &k.p, "P mismatch on {}", k.name);
-            assert_eq!(sk.root(), k.root, "root mismatch on {}", k.name);
+        // Canonical Volatile [10, 10, 14] signer must reproduce the canonical KAT bit-for-bit.
+        if k.name == "volatile_10_10_14_canon" {
+            let sk = SigningKey::from_seed(&k.seed);
             assert_eq!(sk.verifying_key(), vk, "VK mismatch on {}", k.name);
             assert_eq!(sk.verifying_key().to_string(), k.vk_b32, "Base32 mismatch on {}", k.name);
 
             let sig = sk.sign_deterministic_kat(&k.opt_rand, &k.ctx, &k.msg);
-            assert_eq!(sig.len(), shape.sig_len());
-            assert!(!sig.is_empty());
-            assert_eq!(sig.as_ref(), sig.as_bytes());
-            assert_eq!(Signature::from_bytes(sig.as_bytes()).unwrap(), sig);
+            assert_eq!(sig.as_bytes().len(), VOLATILE_SIG_LEN);
+            assert_eq!(sig.as_ref(), sig.as_bytes().as_slice());
+            assert_eq!(Signature::try_from(sig.as_bytes().as_slice()).unwrap(), sig);
             vk.verify(&k.ctx, &k.msg, sig.as_bytes()).unwrap();
-            // `shape_4_4_short` in the KAT JSON uses optional Appendix AuditKey metadata "AUD00001";
-            // standard base-mode Volatile KATs (`shape_4_4_4_long`, `volatile_10_10_14_canon`) match byte-for-byte!
-            if k.name != "shape_4_4_short" {
-                assert_eq!(sig.as_bytes(), k.sig.as_slice(), "SIGNATURE BYTE-FOR-BYTE MISMATCH on {}!", k.name);
-            }
+            assert_eq!(sig.as_bytes().as_slice(), k.sig.as_slice(), "SIGNATURE BYTE-FOR-BYTE MISMATCH on {}!", k.name);
+        } else {
+            // Non-canonical shapes must be rejected by Signature::from_bytes (canonical [10, 10, 14] only).
+            assert_eq!(Signature::from_bytes(&k.sig), Err(VerifyError::InvalidHeader));
         }
     }
 }
@@ -113,9 +97,6 @@ fn compact_signing_key_matches_host_signing_key_bit_for_bit_on_volatile_10_10_14
     let compact = CompactSigningKey::from_seed(&kv.seed);
     assert_eq!(compact.verifying_key(), host.verifying_key());
     assert_eq!(compact.verifying_key(), VerifyingKey::from_bytes(kv.vk));
-    assert_eq!(compact.shape(), host.shape());
-    assert_eq!(compact.public_seed(), host.public_seed());
-    assert_eq!(compact.root(), host.root());
 
     // Reconstruct from 4 KiB Flash cache (C1 + full 127-link upper-tree + sentinel verified) + Clone parity
     let cache = compact.cache_bytes();
@@ -162,13 +143,12 @@ fn host_randomness_sign_streaming_and_quorum_end_to_end() {
     let rng = Randomness::initialize(&path).unwrap();
     let _ = std::fs::remove_file(&path);
 
-    let shape = Shape::new(&[4, 4], false).unwrap();
-    let signers: Vec<SigningKey> = (0..5).map(|_| SigningKey::generate_with_shape(&rng, shape).unwrap()).collect();
+    let signers: Vec<SigningKey> = (0..5).map(|_| SigningKey::generate(&rng)).collect();
     let ctx = b"multi-party-approval-v1";
     let msg = b"digest-0xdeadbeefcafebabe0123456789abcdef";
 
     // Signature::from_bytes rejects malformed wire bytes cleanly
-    assert_eq!(Signature::from_bytes(&[0u8; 16]), Err(MalformedSignature));
+    assert_eq!(Signature::from_bytes(&[0u8; 16]), Err(VerifyError::InvalidHeader));
 
     // Test streaming sign + stream change detection
     let mut pass = 0usize;
@@ -185,19 +165,10 @@ fn host_randomness_sign_streaming_and_quorum_end_to_end() {
 
     let sigs: Vec<_> = signers.iter().map(|s| s.sign(&rng, ctx, msg)).collect();
     // Verify individually & via verify_batch
-    let batch: Vec<(VerifyingKey, &[u8])> = signers.iter().zip(sigs.iter()).map(|(s, g)| (s.verifying_key(), g.as_bytes())).collect();
-    assert!(verify_batch(&batch, ctx, msg));
+    let batch: Vec<(VerifyingKey, &[u8])> = signers.iter().zip(sigs.iter()).map(|(s, g)| (s.verifying_key(), g.as_bytes().as_slice())).collect();
+    assert_eq!(verify_batch(&batch, ctx, msg), Ok(()));
 
-    // Verify host SigningKey layer-height cap (`MAX_HOST_LAYER_HEIGHT = 20`) and Volatile-only guard
-    // while keeping `Shape::new(&[40], false)` valid for `blincs-verify`.
-    let h40_shape = Shape::new(&[40], false).unwrap();
-    assert_eq!(SigningKey::from_seed_with_shape(&[0x55u8; 32], h40_shape).err(), Some(InvalidHostShape::LayerHeightExceedsHostLimit { layer: 0, height: 40 }));
-    let h21_shape = Shape::new(&[21], false).unwrap();
-    assert_eq!(SigningKey::from_seed_with_shape(&[0x55u8; 32], h21_shape).err(), Some(InvalidHostShape::LayerHeightExceedsHostLimit { layer: 0, height: 21 }));
-    let pers_shape = Shape::new(&[18, 8, 14], true).unwrap();
-    assert_eq!(SigningKey::from_seed_with_shape(&[0x55u8; 32], pers_shape).err(), Some(InvalidHostShape::RequiresVolatile));
-
-    // Verify weighted quorum with distinct real signing keys across multiple Threshold variants!
+    // Verify weighted quorum with distinct real canonical signing keys across multiple Threshold variants!
     let keys = [
         WeightedKey::new(signers[0].verifying_key(), 40),
         WeightedKey::new(signers[1].verifying_key(), 30),
@@ -206,22 +177,26 @@ fn host_randomness_sign_streaming_and_quorum_end_to_end() {
         WeightedKey::new(signers[4].verifying_key(), 10),
     ];
     let subs: Vec<IndexedSignature<'_>> = (0..5).map(|i| IndexedSignature::new(i, sigs[i].as_bytes())).collect();
-    let out = verify_quorum(&keys, &subs, ctx, msg, Threshold::StrictTwoThirds);
+    let out = verify_quorum(&keys, &subs, ctx, msg, Threshold::StrictTwoThirds).unwrap();
     assert!(out.accepted);
     assert_eq!(out.valid_weight, 70);
     assert_eq!(out.verified_valid, 2, "40 + 30 = 70 > 66.67 -> short-circuit after 2 distinct real keys!");
     assert_eq!(out.skipped_short_circuit, 3);
 
-    let maj = verify_quorum(&keys, &subs, ctx, msg, Threshold::StrictMajority);
+    let maj = verify_quorum(&keys, &subs, ctx, msg, Threshold::StrictMajority).unwrap();
     assert!(maj.accepted);
     assert_eq!(maj.valid_weight, 70);
     assert_eq!(maj.verified_valid, 2);
 
-    let explicit = verify_quorum(&keys, &subs, ctx, msg, Threshold::AtLeast(40));
+    let explicit = verify_quorum(&keys, &subs, ctx, msg, Threshold::AtLeast(NonZeroU128::new(40).unwrap())).unwrap();
     assert!(explicit.accepted);
     assert_eq!(explicit.valid_weight, 40);
     assert_eq!(explicit.verified_valid, 1, "top weight 40 alone meets AtLeast(40)!");
     assert_eq!(explicit.skipped_short_circuit, 4);
+
+    // Caller configuration errors surface via QuorumError rather than rejected_prescreen.
+    assert_eq!(verify_quorum(&keys, &subs, &[0u8; 256], msg, Threshold::StrictTwoThirds), Err(QuorumError::ContextTooLong));
+    assert_eq!(verify_quorum(&keys, &subs, ctx, msg, Threshold::AtLeast(NonZeroU128::new(101).unwrap())), Err(QuorumError::UnreachableThreshold));
 
     // Tampered message rejected cleanly
     assert_eq!(signers[0].verifying_key().verify(ctx, b"wrong", sigs[0].as_bytes()), Err(VerifyError::InvalidSignature));

@@ -45,7 +45,7 @@ pub fn ensure_init() {
 
 /// Build the 64-byte preimage `"BLINCS-VK-v1" || P[32] || root[16] || shape4[4]` for `H_VK`.
 #[inline]
-pub fn build_vk_block(p: &[u8; KEY_LEN], root: &[u8; N], shape4: [u8; 4]) -> [u8; 64] {
+fn build_vk_block(p: &[u8; KEY_LEN], root: &[u8; N], shape4: [u8; 4]) -> [u8; 64] {
     let mut blk = [0u8; 64];
     blk[0..12].copy_from_slice(VK_DOMAIN_PREFIX);
     blk[12..44].copy_from_slice(p);
@@ -503,16 +503,6 @@ pub fn reconstruct_root_from_x(pub_th: &Compressor, hdr: &ParsedHeader, x: &[u8;
     }
     debug_assert_eq!(off, sig.len());
     cur
-}
-
-/// Reconstruct the candidate top-layer Merkle root from a parsed header and `(vk, ctx, msg, sig)`.
-#[inline]
-pub fn reconstruct_root_parsed(vk: &[u8; VERIFYING_KEY_LEN], hdr: &ParsedHeader, ctx: &[u8], msg: &[u8], sig: &[u8]) -> [u8; N] {
-    let pub_th = Compressor::new(Mode::Keyed(&hdr.p)).on_this_core();
-    let k_msg = derive_k_msg(&pub_th, vk, &hdr.r, hdr.shape, hdr.e_hi);
-    let d_msg = hash_framed_slice::<0>(&k_msg, ctx, msg);
-    let x = derive_x(&pub_th, &d_msg, &hdr.r);
-    reconstruct_root_from_x(&pub_th, hdr, &x, sig)
 }
 
 /// Full `VerifyCore(VK, hdr, X, sig) -> bool`: reconstructs the candidate top-layer Merkle root
